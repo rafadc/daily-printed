@@ -1,0 +1,136 @@
+//! Widgets produce the sections of the newspaper. See CONTRIBUTING.md for how to add one.
+
+use crate::llm::Llm;
+use anyhow::Result;
+use async_trait::async_trait;
+
+pub mod hackernews;
+pub mod weather;
+
+/// Every widget, in the order the settings page offers them. Register new widgets here.
+pub fn registry() -> Vec<Box<dyn Widget>> {
+    vec![Box::new(hackernews::HackerNews), Box::new(weather::Weather)]
+}
+
+pub fn find(id: &str) -> Option<Box<dyn Widget>> {
+    registry().into_iter().find(|w| w.id() == id)
+}
+
+#[async_trait]
+pub trait Widget: Send + Sync {
+    /// Stable id stored in config.toml.
+    fn id(&self) -> &'static str;
+    /// Human name for the settings page.
+    fn name(&self) -> &'static str;
+    /// Settings shown in the settings form; defaults are filled in before `fetch`.
+    fn fields(&self) -> Vec<Field>;
+    /// Fetch data and render it as a Typst snippet (see `render.rs` for the helpers in scope).
+    async fn fetch(&self, settings: &toml::Table, ctx: &Ctx<'_>) -> Result<Output>;
+}
+
+pub struct Ctx<'a> {
+    pub http: &'a reqwest::Client,
+    /// `None` in plain mode.
+    pub llm: Option<&'a dyn Llm>,
+}
+
+pub struct Output {
+    /// Typst markup for the section body. Wrap all external text with [`text`].
+    pub typst: String,
+    /// Plain-text digest handed to the agent for the front-page editorial.
+    pub digest: String,
+}
+
+pub struct Field {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: FieldKind,
+    pub default: toml::Value,
+}
+
+pub enum FieldKind {
+    Text,
+    Number,
+    Bool,
+    Select(&'static [&'static str]),
+}
+
+impl Field {
+    pub fn new(
+        key: &'static str,
+        label: &'static str,
+        kind: FieldKind,
+        default: impl Into<toml::Value>,
+    ) -> Self {
+        Self { key, label, kind, default: default.into() }
+    }
+
+    /// Convert a submitted form value (None = absent, e.g. unchecked box) to a typed TOML value.
+    pub fn parse(&self, raw: Option<&str>) -> toml::Value {
+        match (&self.kind, raw) {
+            (FieldKind::Bool, v) => toml::Value::Boolean(v.is_some()),
+            (FieldKind::Number, Some(v)) => {
+                v.trim().parse::<i64>().map(toml::Value::Integer).unwrap_or_else(|_| self.default.clone())
+            }
+            (_, Some(v)) => toml::Value::String(v.trim().to_string()),
+            (_, None) => self.default.clone(),
+        }
+    }
+}
+
+/// Section settings with every missing key filled from the field defaults.
+pub fn with_defaults(fields: &[Field], settings: &toml::Table) -> toml::Table {
+    let mut out = settings.clone();
+    for f in fields {
+        out.entry(f.key).or_insert_with(|| f.default.clone());
+    }
+    out
+}
+
+pub fn get_str<'a>(s: &'a toml::Table, key: &str) -> &'a str {
+    s.get(key).and_then(|v| v.as_str()).unwrap_or_default()
+}
+
+pub fn get_int(s: &toml::Table, key: &str) -> i64 {
+    s.get(key).and_then(|v| v.as_integer()).unwrap_or_default()
+}
+
+/// Escape arbitrary text as a Typst string literal, e.g. `#text("…")` → use as `#{text(x)}` or
+/// pass to helper functions. External text must never be pasted into markup raw.
+pub fn text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_escapes_typst_strings() {
+        assert_eq!(text(r#"a "b" \c #d *e*"#), r#""a \"b\" \\c #d *e*""#);
+        assert_eq!(text("x\ny\u{7}"), r#""x\ny""#);
+    }
+
+    #[test]
+    fn field_parse() {
+        let n = Field::new("n", "N", FieldKind::Number, 5);
+        assert_eq!(n.parse(Some(" 12 ")), toml::Value::Integer(12));
+        assert_eq!(n.parse(Some("nope")), toml::Value::Integer(5));
+        let b = Field::new("b", "B", FieldKind::Bool, true);
+        assert_eq!(b.parse(None), toml::Value::Boolean(false));
+        assert_eq!(b.parse(Some("on")), toml::Value::Boolean(true));
+    }
+}
