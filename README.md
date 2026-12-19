@@ -52,6 +52,10 @@ newspaper-style PDF and sends it to your CUPS printer.
   - *Tasks (Todoist)*: today's and overdue tasks as a checklist with empty boxes to
     tick on paper, with due times, priorities and project names. Needs a Todoist API
     token (settings field or `DAILY_PRINTED_TODOIST_TOKEN`).
+  - *GitHub*: pull requests awaiting your review, your open pull requests with CI
+    status, issues assigned to you, and new releases of repositories you watch. Needs a
+    GitHub token (settings field or `DAILY_PRINTED_GITHUB_TOKEN`) except for releases
+    of public repositories.
 - **Optional agent**: Anthropic (Claude) or any OpenAI-compatible server
   (Ollama, llama.cpp, OpenAI…). Without one, everything works in plain mode.
 - **Reproducible PDFs**: rendered with an embedded [Typst](https://typst.app)

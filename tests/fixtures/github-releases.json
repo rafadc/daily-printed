@@ -1,0 +1,6 @@
+[
+  {"tag_name": "v2.2.0", "name": "Next", "draft": true, "prerelease": false, "published_at": null},
+  {"tag_name": "v2.1.0", "name": "Tool 2.1: faster exports", "draft": false, "prerelease": false, "published_at": "2026-12-18T10:00:00Z"},
+  {"tag_name": "v2.1.0-rc.1", "name": "", "draft": false, "prerelease": true, "published_at": "2026-12-12T08:00:00Z"},
+  {"tag_name": "v2.0.3", "name": "2.0.3", "draft": false, "prerelease": false, "published_at": "2026-11-20T12:00:00Z"}
+]
