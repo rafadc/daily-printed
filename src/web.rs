@@ -115,7 +115,7 @@ async fn save(State(st): St, Form(f): Form<Vec<(String, String)>>) -> Response {
                 Err(e) => Err(e),
             };
             let msg = match msg {
-                Ok(m) => format!("Printed. {m}"),
+                Ok(m) => m,
                 Err(e) => format!("Print failed: {e:#}"),
             };
             Redirect::to(&format!("/?msg={}", urlencode(&msg))).into_response()
@@ -222,7 +222,7 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, msg: Option<&str>,
                 h,
                 "<div class=section><div class=row><strong>{}</strong>\
                  <label>Page <select name=s{i}_page>{}</select></label>\
-                 <label>Position <input type=number step=any name=s{i}_order value={} class=narrow></label>\
+                 <label>Position <input type=number step=any name=s{i}_order value={}></label>\
                  <label class=del><input type=checkbox name=s{i}_delete> Remove</label></div>",
                 esc(name),
                 page_options(sec.page),
@@ -240,7 +240,7 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, msg: Option<&str>,
                     let input = match field.kind {
                         FieldKind::Text => format!("<input name={n} value=\"{}\">", esc(&vs)),
                         FieldKind::Number => {
-                            format!("<input type=number name={n} value=\"{}\" class=narrow>", esc(&vs))
+                            format!("<input type=number name={n} value=\"{}\">", esc(&vs))
                         }
                         FieldKind::Bool => {
                             format!("<input type=checkbox name={n}{}>", checked(v.as_bool().unwrap_or(false)))
@@ -353,7 +353,7 @@ fn page(body: &str) -> String {
 body{{font:16px/1.45 Georgia,'Times New Roman',serif;max-width:52rem;margin:2rem auto;padding:0 1rem;color:#111;background:#fbf9f4}}
 h1{{font-size:2.6rem;text-align:center;margin:0;letter-spacing:-.01em}} h1+p{{text-align:center;font-style:italic;border-top:1px solid;border-bottom:3px double;margin:.3rem 0 1.5rem;padding:.2rem}}
 fieldset{{border:1px solid #bbb;margin:0 0 1rem;padding:.8rem 1rem;background:#fff}} legend{{font-variant:small-caps;font-weight:bold;font-size:1.1rem}}
-label{{display:block;margin:.35rem 0}} input,select,button{{font:inherit}} input:not([type=checkbox]):not(.narrow){{width:min(100%,22rem)}} .narrow{{width:5rem}}
+label{{display:block;margin:.35rem 0}} input,select,button{{font:inherit}} input:not([type=checkbox]):not([type=number]):not([type=time]){{width:min(100%,22rem)}} input[type=number]{{width:5rem}}
 h3{{margin:.8rem 0 .3rem;border-bottom:1px solid #ddd}} .section{{border-left:3px solid #111;padding:.2rem .8rem;margin:.6rem 0}}
 .row{{display:flex;gap:1rem;align-items:center;flex-wrap:wrap}} .row label{{display:inline-block}} .del{{color:#9b1c1c}}
 .actions{{display:flex;gap:.6rem;flex-wrap:wrap}} button{{padding:.4rem .9rem;border:1px solid #111;background:#111;color:#fff;cursor:pointer}} button+button{{background:#fff;color:#111}}

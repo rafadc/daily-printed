@@ -111,7 +111,7 @@ pub async fn print(p: &Printer, pdf: &[u8], data_dir: &Path, dry_run: bool) -> R
     if !out.status.success() {
         bail!("{cmd} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
-    Ok(format!("{cmd}: {}", String::from_utf8_lossy(&out.stdout).trim()))
+    Ok(format!("sent to printer: {cmd} ({})", String::from_utf8_lossy(&out.stdout).trim()))
 }
 
 /// CUPS destinations from `lpstat -e`.

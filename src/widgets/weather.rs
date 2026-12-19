@@ -153,6 +153,11 @@ pub fn parse(json: &str) -> Result<Day> {
     })
 }
 
+/// Whole degrees, without the "-0" that `{:.0}` prints for -0.4.
+fn round(t: f64) -> i64 {
+    t.round() as i64
+}
+
 /// WMO weather interpretation codes, as documented by Open-Meteo.
 pub fn condition(code: u8) -> &'static str {
     match code {
@@ -185,8 +190,11 @@ fn render(place: &str, day: &Day, step: usize) -> Output {
     let headline = counts.iter().max_by_key(|(_, n)| *n).map_or("—", |(c, _)| c);
     let rain = day.hours.iter().map(|h| h.precip).max().unwrap_or(0);
     let summary = format!(
-        "{headline} · High {:.0}{deg} · Low {:.0}{deg} · Max chance of rain {rain}% · Sunrise {} · Sunset {}",
-        day.max, day.min, day.sunrise, day.sunset
+        "{headline} · High {}{deg} · Low {}{deg} · Max chance of rain {rain}% · Sunrise {} · Sunset {}",
+        round(day.max),
+        round(day.min),
+        day.sunrise,
+        day.sunset
     );
 
     let span = (day.max - day.min).max(1.0);
@@ -216,7 +224,7 @@ fn render(place: &str, day: &Day, step: usize) -> Output {
         )),
         temp = cells(&|h| format!(
             "#text(size: 11pt, weight: \"bold\", {})",
-            text(&format!("{:.0}{deg}", h.temp))
+            text(&format!("{}{deg}", round(h.temp)))
         )),
         rain = cells(&|h| format!("#text(size: 8pt, {})", text(&format!("☂ {}%", h.precip)))),
         cond = cells(&|h| format!("#text(size: 7pt, fill: muted, {})", text(h.condition))),
@@ -247,6 +255,12 @@ mod tests {
         v["hourly"]["temperature_2m"][0] = serde_json::Value::Null;
         let json = v.to_string();
         assert_eq!(parse(&json).unwrap().hours.len(), 23);
+    }
+
+    #[test]
+    fn no_negative_zero() {
+        assert_eq!(format!("{}", round(-0.4)), "0");
+        assert_eq!(round(-2.6), -3);
     }
 
     #[test]

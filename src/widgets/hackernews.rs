@@ -186,28 +186,54 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 fn render(stories: &[Story]) -> Output {
-    let mut typst = String::from("#columns(3, gutter: 1.2em)[\n");
-    let mut digest = String::new();
-    for (i, s) in stories.iter().enumerate() {
-        let size = if i == 0 { "14pt" } else { "11pt" };
-        let meta = format!("{} · {} points · {} comments", s.domain, s.points, s.comments);
-        typst.push_str(&format!(
-            "#block(breakable: false, below: 0.9em)[#text(size: {size}, weight: \"bold\", hyphenate: false, {})\\\n#text(size: 7.5pt, fill: muted, {})",
-            text(&s.title),
-            text(&meta)
-        ));
-        if let Some(sum) = &s.summary {
-            typst.push_str(&format!("\\\n#{}", text(sum)));
-        }
-        typst.push_str("]\n");
-        digest.push_str(&format!("- {} ({meta})", s.title));
-        if let Some(sum) = &s.summary {
-            digest.push_str(&format!(": {sum}"));
-        }
-        digest.push('\n');
-    }
-    typst.push(']');
+    let blocks: Vec<(usize, String)> = stories
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let size = if i == 0 { "14pt" } else { "11pt" };
+            let meta = format!("{} · {} points · {} comments", s.domain, s.points, s.comments);
+            let summary =
+                s.summary.as_deref().map_or(String::new(), |sum| format!("parbreak(); {}", text(sum)));
+            let block = format!(
+                "#block(breakable: false, below: 1em, {{ set par(spacing: 0.3em); \
+                 par(justify: false, text(size: {size}, weight: \"bold\", hyphenate: false, {})); \
+                 text(size: 7.5pt, fill: muted, {}); {summary} }})\n",
+                text(&s.title),
+                text(&meta)
+            );
+            (s.title.len() * 2 + s.summary.as_ref().map_or(0, String::len) + 60, block)
+        })
+        .collect();
+    let typst = format!(
+        "#grid(columns: (1fr, 1fr, 1fr), column-gutter: 1.2em, {})",
+        balance(blocks, 3).iter().map(|c| format!("[{}]", c.concat())).collect::<Vec<_>>().join(", ")
+    );
+    let digest = stories
+        .iter()
+        .map(|s| match &s.summary {
+            Some(sum) => format!("- {} ({}): {sum}", s.title, s.domain),
+            None => format!("- {} ({})", s.title, s.domain),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     Output { typst, digest }
+}
+
+/// Split weighted items into `n` columns of similar weight, keeping reading order.
+/// ponytail: greedy by estimated text length; Typst has no balanced columns.
+fn balance<T>(items: Vec<(usize, T)>, n: usize) -> Vec<Vec<T>> {
+    let total: usize = items.iter().map(|(w, _)| w).sum();
+    let mut cols: Vec<Vec<T>> = (0..n).map(|_| vec![]).collect();
+    let (mut col, mut acc) = (0, 0);
+    for (w, item) in items {
+        // Move on once this column is full, if the item fits better in the next one.
+        if col + 1 < n && acc > 0 && acc + w / 2 > total * (col + 1) / n {
+            col += 1;
+        }
+        acc += w;
+        cols[col].push(item);
+    }
+    cols
 }
 
 #[cfg(test)]
@@ -273,6 +299,15 @@ mod tests {
         assert_eq!(truncate(s, 30), "One sentence here.");
         assert_eq!(truncate("alpha beta gamma delta", 12), "alpha beta…");
         assert_eq!(truncate("short", 12), "short");
+    }
+
+    #[test]
+    fn balances_columns_in_order() {
+        let cols = balance(vec![(10, 'a'), (10, 'b'), (10, 'c'), (10, 'd'), (10, 'e'), (10, 'f')], 3);
+        assert_eq!(cols, vec![vec!['a', 'b'], vec!['c', 'd'], vec!['e', 'f']]);
+        let cols = balance(vec![(50, 'a'), (5, 'b'), (5, 'c')], 3);
+        assert_eq!(cols, vec![vec!['a'], vec!['b'], vec!['c']]);
+        assert_eq!(balance(vec![(1, 'a')], 3), vec![vec!['a'], vec![], vec![]]);
     }
 
     #[test]
