@@ -56,6 +56,9 @@ newspaper-style PDF and sends it to your CUPS printer.
     status, issues assigned to you, and new releases of repositories you watch. Needs a
     GitHub token (settings field or `DAILY_PRINTED_GITHUB_TOKEN`) except for releases
     of public repositories.
+  - *Home Assistant*: a snapshot of chosen entities (label, state and unit) and the
+    battery sensors running low, from your Home Assistant REST API. Needs a long-lived
+    access token (settings field or `DAILY_PRINTED_HA_TOKEN`).
 - **Optional agent**: Anthropic (Claude) or any OpenAI-compatible server
   (Ollama, llama.cpp, OpenAI…). Without one, everything works in plain mode.
 - **Reproducible PDFs**: rendered with an embedded [Typst](https://typst.app)

@@ -9,6 +9,7 @@ pub mod editorial;
 pub mod email;
 pub mod github;
 pub mod hackernews;
+pub mod homeassistant;
 pub mod markets;
 pub mod onthisday;
 pub mod puzzles;
@@ -30,6 +31,7 @@ pub fn registry() -> Vec<Box<dyn Widget>> {
         Box::new(email::Email),
         Box::new(tasks::Tasks),
         Box::new(github::GitHub),
+        Box::new(homeassistant::HomeAssistant),
     ]
 }
 
