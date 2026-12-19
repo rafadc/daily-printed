@@ -30,6 +30,9 @@ enum Cmd {
     Serve {
         #[arg(long, default_value = "127.0.0.1:8080", env = "DAILY_PRINTED_BIND")]
         bind: String,
+        /// Require this password (HTTP Basic auth, any username) for the whole web UI.
+        #[arg(long, env = "DAILY_PRINTED_PASSWORD", hide_env_values = true)]
+        password: Option<String>,
     },
     /// Build today's edition and send it to the configured printer now.
     PrintNow,
@@ -42,9 +45,20 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let data_dir = cli.data_dir.unwrap_or_else(config::default_data_dir);
     match cli.cmd {
-        Cmd::Serve { bind } => {
+        Cmd::Serve { bind, password } => {
+            let password =
+                match (password, std::env::var_os("DAILY_PRINTED_PASSWORD_FILE").map(PathBuf::from)) {
+                    (None, Some(f)) => Some(
+                        std::fs::read_to_string(&f)
+                            .with_context(|| format!("reading DAILY_PRINTED_PASSWORD_FILE {}", f.display()))?
+                            .trim_end_matches(['\r', '\n'])
+                            .to_string(),
+                    ),
+                    (p, _) => p,
+                }
+                .filter(|p| !p.is_empty());
             tokio::spawn(scheduler(data_dir.clone(), cli.dry_run));
-            web::serve(&bind, data_dir, cli.dry_run).await
+            web::serve(&bind, data_dir, cli.dry_run, password).await
         }
         Cmd::PrintNow => {
             println!("{}", print_edition(&data_dir, cli.dry_run).await?);

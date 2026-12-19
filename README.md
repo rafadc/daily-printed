@@ -48,6 +48,7 @@ docker run -d --name daily-printed --restart unless-stopped \
   -v daily-printed:/data \
   -e TZ=Europe/London \
   -e CUPS_SERVER=192.0.2.10 \
+  -e DAILY_PRINTED_PASSWORD=change-me \
   ghcr.io/rafadc/daily-printed:latest
 ```
 
@@ -56,6 +57,8 @@ docker run -d --name daily-printed --restart unless-stopped \
 - `CUPS_SERVER` points the CUPS client at your CUPS server (the host, or a print
   server on your network). To use the host's CUPS socket instead, mount it:
   `-v /run/cups/cups.sock:/run/cups/cups.sock`.
+- `DAILY_PRINTED_PASSWORD` protects the web UI (see [Password](#password)). With
+  Docker secrets, use `-e DAILY_PRINTED_PASSWORD_FILE=/run/secrets/daily_printed_password` instead.
 - Add `-e ANTHROPIC_API_KEY=...` to enable the agent without storing the key in the config.
 
 Build it yourself with `docker build -t daily-printed .`.
@@ -75,10 +78,21 @@ Commands:
 |---|---|---|
 | `--data-dir` / `DAILY_PRINTED_DATA_DIR` | `$XDG_DATA_HOME/daily-printed` (`~/.local/share/daily-printed`) | Config and last printed edition |
 | `--bind` / `DAILY_PRINTED_BIND` | `127.0.0.1:8080` | Address for `serve` |
+| `--password` / `DAILY_PRINTED_PASSWORD` | none | Password for the web UI (`serve`); prefer the variable: flags show up in `ps` |
+| `DAILY_PRINTED_PASSWORD_FILE` | | Read the password from this file (Docker secrets) |
 | `--dry-run` / `DAILY_PRINTED_DRY_RUN` | off | Show the `lp` command instead of printing |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | | Used when no key is set in the settings |
 
-The settings page has no authentication: keep it on localhost or your home network.
+### Password
+
+Set `DAILY_PRINTED_PASSWORD` and every page of the web UI (settings, preview,
+print) asks for it through the browser's login prompt (HTTP Basic auth). Any
+username works; `admin` is a fine choice. Without a password the UI is open to
+anyone who can reach it, and `serve` logs a warning at startup.
+
+Basic auth sends the password only base64-encoded, not encrypted. If the UI is
+reachable beyond your own machine, put it behind HTTPS, for example a reverse
+proxy such as Caddy or nginx with TLS.
 
 ## Configuration
 

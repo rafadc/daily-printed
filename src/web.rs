@@ -5,8 +5,9 @@ use crate::edition;
 use crate::widgets::{self, FieldKind};
 use anyhow::Result;
 use axum::Router;
-use axum::extract::{Form, Query, State};
-use axum::http::{StatusCode, header};
+use axum::extract::{Form, Query, Request, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use std::collections::HashMap;
@@ -23,18 +24,58 @@ struct AppState {
 
 type St = State<Arc<AppState>>;
 
-pub async fn serve(bind: &str, data_dir: PathBuf, dry_run: bool) -> Result<()> {
+pub async fn serve(bind: &str, data_dir: PathBuf, dry_run: bool, password: Option<String>) -> Result<()> {
+    if password.is_none() {
+        eprintln!(
+            "WARNING: the settings page is unprotected; anyone who can reach {bind} can change the config and print. \
+             Set DAILY_PRINTED_PASSWORD to require a password."
+        );
+    }
     let state = Arc::new(AppState { data_dir, dry_run, lock: Default::default() });
-    let app = Router::new()
+    let listener = tokio::net::TcpListener::bind(bind).await?;
+    eprintln!("settings page on http://{bind} (data dir {})", state.data_dir.display());
+    axum::serve(listener, app(state, password)).await?;
+    Ok(())
+}
+
+fn app(state: Arc<AppState>, password: Option<String>) -> Router {
+    let router = Router::new()
         .route("/", get(index))
         .route("/settings", post(save))
         .route("/sections/add", post(add_section))
         .route("/preview.pdf", get(preview))
-        .with_state(state.clone());
-    let listener = tokio::net::TcpListener::bind(bind).await?;
-    eprintln!("settings page on http://{bind} (data dir {})", state.data_dir.display());
-    axum::serve(listener, app).await?;
-    Ok(())
+        .with_state(state);
+    match password {
+        Some(pw) => router.layer(middleware::from_fn_with_state(Arc::new(pw), require_password)),
+        None => router,
+    }
+}
+
+/// HTTP Basic auth on every route: any username, the configured password.
+async fn require_password(State(pw): State<Arc<String>>, req: Request, next: Next) -> Response {
+    if password_matches(req.headers(), &pw) {
+        return next.run(req).await;
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        [(header::WWW_AUTHENTICATE, r#"Basic realm="Daily Printed", charset="UTF-8""#)],
+    )
+        .into_response()
+}
+
+fn password_matches(headers: &HeaderMap, pw: &str) -> bool {
+    use base64::Engine;
+    use subtle::ConstantTimeEq;
+    let Some(creds) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Basic "))
+        .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok())
+    else {
+        return false;
+    };
+    let given = creds.splitn(2, |&b| b == b':').nth(1).unwrap_or_default();
+    given.ct_eq(pw.as_bytes()).into()
 }
 
 fn err(e: impl std::fmt::Display) -> Response {
@@ -487,6 +528,37 @@ mod tests {
         assert!(html.contains("Not saved"));
         assert!(html.contains("<span class=err>must be one of: celsius, fahrenheit</span>"), "{html}");
         assert_eq!(Config::load(dir.path()).unwrap(), old);
+    }
+
+    async fn status(password: Option<&str>, auth: Option<&str>) -> StatusCode {
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        Config::default().save(dir.path()).unwrap();
+        let st = Arc::new(AppState { data_dir: dir.path().into(), dry_run: true, lock: Default::default() });
+        let mut req = axum::http::Request::get("/");
+        if let Some(a) = auth {
+            req = req.header(header::AUTHORIZATION, a);
+        }
+        let res =
+            app(st, password.map(Into::into)).oneshot(req.body(axum::body::Body::empty()).unwrap()).await;
+        let res = res.unwrap();
+        if res.status() == StatusCode::UNAUTHORIZED {
+            assert!(res.headers()[header::WWW_AUTHENTICATE].to_str().unwrap().starts_with("Basic "));
+        }
+        res.status()
+    }
+
+    #[tokio::test]
+    async fn password_protects_every_request() {
+        // "admin:s3cret" / "anyone:s3cret" / "admin:wrong"
+        let (right, other_user, wrong) =
+            ("Basic YWRtaW46czNjcmV0", "Basic YW55b25lOnMzY3JldA==", "Basic YWRtaW46d3Jvbmc=");
+        assert_eq!(status(None, None).await, StatusCode::OK);
+        assert_eq!(status(Some("s3cret"), None).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(status(Some("s3cret"), Some(wrong)).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(status(Some("s3cret"), Some("Basic !!!")).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(status(Some("s3cret"), Some(right)).await, StatusCode::OK);
+        assert_eq!(status(Some("s3cret"), Some(other_user)).await, StatusCode::OK);
     }
 
     #[test]
