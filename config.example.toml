@@ -17,7 +17,15 @@ provider = "none"       # "none", "anthropic" or "openai" (OpenAI-compatible, e.
 model = ""              # empty = claude-sonnet-5-5 (anthropic) / llama3.2 (openai)
 api_key = ""            # empty = ANTHROPIC_API_KEY / OPENAI_API_KEY from the environment
 base_url = ""           # openai only; empty = http://localhost:11434/v1
-editorial = true
+
+[[sections]]
+widget = "editorial"
+page = 1
+[sections.settings]
+title = "From the editor"
+length = "short"        # "short", "medium" or "long" (LLM only)
+tone = "neutral"        # "neutral", "witty" or "serious" (LLM only)
+scope = "all pages"     # "all pages" or "this page"
 
 [[sections]]
 widget = "hackernews"

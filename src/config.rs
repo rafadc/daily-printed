@@ -41,8 +41,10 @@ pub struct Llm {
     pub api_key: String,
     /// Only for "openai"; empty = http://localhost:11434/v1 (Ollama).
     pub base_url: String,
-    /// Write a front-page editorial.
-    pub editorial: bool,
+    /// Old "write a front-page editorial" option, now the `editorial` widget. Only read to
+    /// migrate old configs (see [`Config::migrate`]), never written back.
+    #[serde(skip_serializing)]
+    pub editorial: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -88,7 +90,7 @@ impl Default for Llm {
             model: String::new(),
             api_key: String::new(),
             base_url: String::new(),
-            editorial: true,
+            editorial: None,
         }
     }
 }
@@ -102,9 +104,25 @@ impl Config {
     pub fn load(data_dir: &Path) -> Result<Self> {
         let path = Self::path(data_dir);
         match std::fs::read_to_string(&path) {
-            Ok(s) => toml::from_str(&s).with_context(|| format!("parsing {}", path.display())),
+            Ok(s) => {
+                let mut cfg: Self =
+                    toml::from_str(&s).with_context(|| format!("parsing {}", path.display()))?;
+                cfg.migrate();
+                Ok(cfg)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// The editorial used to be a special block on top of page 1, written when `llm.editorial`
+    /// was on and an LLM was configured. Put an editorial section in the same place instead.
+    fn migrate(&mut self) {
+        let llm_on = !matches!(self.llm.provider.as_str(), "" | "none");
+        let id = crate::widgets::editorial::ID;
+        if self.llm.editorial.take() == Some(true) && llm_on && !self.sections.iter().any(|s| s.widget == id)
+        {
+            self.sections.insert(0, Section { widget: id.into(), page: 1, settings: toml::Table::new() });
         }
     }
 
@@ -193,7 +211,33 @@ mod tests {
     #[test]
     fn example_config_parses() {
         let cfg: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
-        assert_eq!(cfg.sections.len(), 2);
+        assert_eq!(cfg.sections.len(), 3);
+    }
+
+    #[test]
+    fn old_editorial_option_becomes_a_section_on_top_of_page_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = "pages = 2\n[llm]\nprovider = \"anthropic\"\neditorial = true\n\
+                   [[sections]]\nwidget = \"weather\"\npage = 1\n";
+        std::fs::write(Config::path(dir.path()), old).unwrap();
+        let cfg = Config::load(dir.path()).unwrap();
+        let widgets: Vec<(&str, u32)> = cfg.sections.iter().map(|s| (s.widget.as_str(), s.page)).collect();
+        assert_eq!(widgets, vec![("editorial", 1), ("weather", 1)]);
+        assert_eq!(cfg.llm.editorial, None);
+
+        // Saved once, the old key is gone and loading again doesn't add a second editorial.
+        cfg.save(dir.path()).unwrap();
+        assert!(!std::fs::read_to_string(Config::path(dir.path())).unwrap().contains("editorial = "));
+        assert_eq!(Config::load(dir.path()).unwrap(), cfg);
+
+        // Off, or on without an LLM (it never printed anything then): nothing to migrate.
+        for old in [
+            "[llm]\nprovider = \"anthropic\"\neditorial = false\n",
+            "[llm]\nprovider = \"none\"\neditorial = true\n",
+        ] {
+            std::fs::write(Config::path(dir.path()), old).unwrap();
+            assert!(Config::load(dir.path()).unwrap().sections.is_empty(), "{old}");
+        }
     }
 
     #[test]

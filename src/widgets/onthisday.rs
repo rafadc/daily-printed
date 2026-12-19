@@ -283,7 +283,6 @@ mod tests {
             title: "Test".into(),
             date: "today".into(),
             color: false,
-            editorial: None,
             pages: vec![vec![crate::render::RenderedSection {
                 title: "On this day".into(),
                 body: Ok(out.typst),
