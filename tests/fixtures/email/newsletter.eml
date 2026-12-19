@@ -1,0 +1,21 @@
+From: The Weekly Garden <news@garden.example.org>
+To: reader@example.com
+Subject: =?UTF-8?Q?Spring_planting_guide_=E2=80=94_5_things_to_do_this_week?=
+Date: Mon, 09 Mar 2026 18:29:12 +0000
+Message-ID: <issue-112@garden.example.org>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+
+Hello gardeners! March is here, and it is time to sow tomatoes and peppers =
+indoors. This week: pruning roses, dividing perennials and preparing beds.
+
+Read online: https://garden.example.org/issues/112
+--b1
+Content-Type: text/html; charset=UTF-8
+
+<html><body><h1>Hello gardeners!</h1><p>March is here.</p></body></html>
+--b1--
