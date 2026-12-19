@@ -1,0 +1,25 @@
+{
+  "selected": [
+    {"text": "The Exampleland parliament voted to adopt a new flag.", "year": 1998, "pages": [{"title": "Exampleland"}]},
+    {"text": "The first bridge over the River Sample opened to traffic.", "year": 1871, "pages": []}
+  ],
+  "events": [
+    {"text": "The first bridge over the River Sample opened to traffic.", "year": 1871, "pages": []},
+    {"text": "A comet was sighted over Fakeburg for the first time.", "year": 1607, "pages": []},
+    {"text": "The city of Placeholder was founded.", "year": -44, "pages": []},
+    {"year": 2001},
+    {"text": "A record snowfall closed every school in Testville.", "year": 2005}
+  ],
+  "births": [
+    {"text": "Ada Example, Examplish novelist", "year": 1990},
+    {"text": "Bo Sample, Fakish footballer (d. 2020)", "year": 1950},
+    {"text": "Cy Placeholder, Testish composer (d. 1901)", "year": 1840},
+    {"text": "Di Mock, Samplish painter (d. 1700)", "year": 1640}
+  ],
+  "deaths": [
+    {"text": "Ed Dummy, Examplish inventor (b. 1900)", "year": 1980}
+  ],
+  "holidays": [
+    {"text": "Example Day (Exampleland)"}
+  ]
+}
