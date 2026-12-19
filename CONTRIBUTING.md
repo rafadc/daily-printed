@@ -76,8 +76,10 @@ That's it: it shows up under *Add a section* on the settings page.
 
 Guidelines:
 
-- Errors returned from `fetch` don't break the edition: the section prints
-  "Section unavailable: …" instead. Inside a list (like stories), skip or degrade
+- Errors (and panics) from `fetch`, and Typst that fails to compile, don't break the
+  edition: the section prints "Could not load: …" instead. Settings are checked
+  against `fields()` (e.g. a `Select` only accepts its options) before `fetch` runs
+  and when the settings form is saved. Inside a list (like stories), skip or degrade
   single items rather than failing the whole section.
 - Set timeouts on slow calls; the whole section is cut off after 3 minutes.
 - Everything must work without an LLM. Use `ctx.llm` only to improve the output,

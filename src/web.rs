@@ -50,7 +50,7 @@ async fn index(State(st): St, Query(q): Query<HashMap<String, String>>) -> Respo
         Ok(cfg) => Html(page(&settings_html(
             &cfg,
             edition::printers().await,
-            q.get("msg").map(String::as_str),
+            Notice { msg: q.get("msg"), err: q.get("err"), ..Default::default() },
             st.dry_run,
         )))
         .into_response(),
@@ -72,7 +72,9 @@ async fn preview(State(st): St) -> Response {
             pdf,
         )
             .into_response(),
-        Err(e) => err(format!("{e:#}")),
+        Err(e) => {
+            Redirect::to(&format!("/?err={}", urlencode(&format!("Preview failed: {e:#}")))).into_response()
+        }
     }
 }
 
@@ -101,7 +103,14 @@ async fn save(State(st): St, Form(f): Form<Vec<(String, String)>>) -> Response {
             Ok(c) => c,
             Err(e) => return err(format!("{e:#}")),
         };
-        let cfg = from_form(&f, &old);
+        let (cfg, errors) = from_form(&f, &old);
+        if !errors.is_empty() {
+            // Re-show the stored config: field names are indices into it, and nothing was saved.
+            let err = "Not saved: fix the fields marked below.".to_string();
+            let notice = Notice { err: Some(&err), fields: errors, ..Default::default() };
+            let html = settings_html(&old, edition::printers().await, notice, st.dry_run);
+            return (StatusCode::UNPROCESSABLE_ENTITY, Html(page(&html))).into_response();
+        }
         if let Err(e) = cfg.save(&st.data_dir) {
             return err(format!("{e:#}"));
         }
@@ -114,17 +123,20 @@ async fn save(State(st): St, Form(f): Form<Vec<(String, String)>>) -> Response {
                 Ok(pdf) => edition::print(&cfg.printer, &pdf, &st.data_dir, st.dry_run).await,
                 Err(e) => Err(e),
             };
-            let msg = match msg {
-                Ok(m) => m,
-                Err(e) => format!("Print failed: {e:#}"),
+            let to = match msg {
+                Ok(m) => format!("/?msg={}", urlencode(&m)),
+                Err(e) => format!("/?err={}", urlencode(&format!("Print failed: {e:#}"))),
             };
-            Redirect::to(&format!("/?msg={}", urlencode(&msg))).into_response()
+            Redirect::to(&to).into_response()
         }
         _ => Redirect::to("/?msg=Saved").into_response(),
     }
 }
 
-fn from_form(f: &HashMap<String, String>, old: &Config) -> Config {
+/// The submitted config plus validation errors keyed by form field name. If there are any
+/// errors the config must not be saved.
+fn from_form(f: &HashMap<String, String>, old: &Config) -> (Config, HashMap<String, String>) {
+    let mut errors = HashMap::new();
     let s = |k: &str| f.get(k).map(|v| v.trim().to_string()).unwrap_or_default();
     let on = |k: &str| f.contains_key(k);
     let mut cfg = Config {
@@ -158,10 +170,16 @@ fn from_form(f: &HashMap<String, String>, old: &Config) -> Config {
         sec.page = s(&p("page")).parse().unwrap_or(sec.page);
         if let Some(w) = widgets::find(&sec.widget) {
             for field in w.fields() {
-                sec.settings.insert(
-                    field.key.into(),
-                    field.parse(f.get(&p(&format!("f_{}", field.key))).map(String::as_str)),
-                );
+                let name = p(&format!("f_{}", field.key));
+                let raw = f.get(&name).map(String::as_str);
+                match field.parse(raw) {
+                    Ok(v) => {
+                        sec.settings.insert(field.key.into(), v);
+                    }
+                    Err(e) => {
+                        errors.insert(name, e);
+                    }
+                }
             }
         }
         let order: f64 = s(&p("order")).parse().unwrap_or(i as f64 + 1.0);
@@ -169,12 +187,24 @@ fn from_form(f: &HashMap<String, String>, old: &Config) -> Config {
     }
     sections.sort_by(|a, b| a.0.total_cmp(&b.0)); // stable: ties keep current order
     cfg.sections = sections.into_iter().map(|(_, s)| s).collect();
-    cfg
+    (cfg, errors)
 }
 
-fn settings_html(cfg: &Config, printers: Result<Vec<String>>, msg: Option<&str>, dry_run: bool) -> String {
+/// Banners and per-field errors shown on the settings page.
+#[derive(Default)]
+struct Notice<'a> {
+    msg: Option<&'a String>,
+    err: Option<&'a String>,
+    /// Form field name → error message, shown next to the field.
+    fields: HashMap<String, String>,
+}
+
+fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dry_run: bool) -> String {
     let mut h = String::new();
-    if let Some(m) = msg {
+    if let Some(m) = notice.err {
+        let _ = write!(h, "<p class=errbox role=alert>{}</p>", esc(m));
+    }
+    if let Some(m) = notice.msg {
         let _ = write!(h, "<p class=msg>{}</p>", esc(m));
     }
     if dry_run {
@@ -252,7 +282,11 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, msg: Option<&str>,
                                 .collect::<String>()
                         ),
                     };
-                    let _ = write!(h, "<label>{} {input}</label>", esc(field.label));
+                    let error = notice
+                        .fields
+                        .get(&n)
+                        .map_or(String::new(), |e| format!(" <span class=err>{}</span>", esc(e)));
+                    let _ = write!(h, "<label>{} {input}{error}</label>", esc(field.label));
                 }
             }
             h.push_str("</div>");
@@ -357,7 +391,7 @@ label{{display:block;margin:.35rem 0}} input,select,button{{font:inherit}} input
 h3{{margin:.8rem 0 .3rem;border-bottom:1px solid #ddd}} .section{{border-left:3px solid #111;padding:.2rem .8rem;margin:.6rem 0}}
 .row{{display:flex;gap:1rem;align-items:center;flex-wrap:wrap}} .row label{{display:inline-block}} .del{{color:#9b1c1c}}
 .actions{{display:flex;gap:.6rem;flex-wrap:wrap}} button{{padding:.4rem .9rem;border:1px solid #111;background:#111;color:#fff;cursor:pointer}} button+button{{background:#fff;color:#111}}
-.msg{{background:#eef6e8;border:1px solid #9c9;padding:.5rem}} .err{{color:#9b1c1c}} .note,small{{color:#555}} .add{{margin-top:1rem}}
+.msg{{background:#eef6e8;border:1px solid #9c9;padding:.5rem}} .errbox{{background:#fbeaea;border:1px solid #9b1c1c;color:#9b1c1c;padding:.5rem;font-weight:bold}} .err{{color:#9b1c1c}} .note,small{{color:#555}} .add{{margin-top:1rem}}
 </style>
 <h1>The Daily Printed</h1><p>Settings</p>
 {body}</html>"#
@@ -413,7 +447,8 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
-        let cfg = from_form(&f, &old);
+        let (cfg, errors) = from_form(&f, &old);
+        assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(cfg.title, "My Paper");
         assert!(cfg.printer.color && !cfg.printer.duplex);
         assert_eq!(cfg.sections.len(), 2);
@@ -427,10 +462,31 @@ mod tests {
     fn blank_api_key_keeps_stored_one() {
         let mut old = Config::default();
         old.llm.api_key = "sk-secret".into();
-        let cfg = from_form(&HashMap::new(), &old);
+        let (cfg, _) = from_form(&HashMap::new(), &old);
         assert_eq!(cfg.llm.api_key, "sk-secret");
-        let html = settings_html(&old, Ok(vec![]), None, false);
+        let html = settings_html(&old, Ok(vec![]), Notice::default(), false);
         assert!(!html.contains("sk-secret"));
+    }
+
+    #[tokio::test]
+    async fn invalid_widget_setting_is_rejected_with_inline_error_and_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Config {
+            sections: vec![Section { widget: "weather".into(), page: 1, settings: Default::default() }],
+            ..Default::default()
+        };
+        old.save(dir.path()).unwrap();
+        let st = Arc::new(AppState { data_dir: dir.path().into(), dry_run: true, lock: Default::default() });
+        let form = [("title", "X"), ("s0_page", "1"), ("s0_f_units", "kelvin"), ("then", "save")]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .to_vec();
+        let res = save(State(st), Form(form)).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains("Not saved"));
+        assert!(html.contains("<span class=err>must be one of: celsius, fahrenheit</span>"), "{html}");
+        assert_eq!(Config::load(dir.path()).unwrap(), old);
     }
 
     #[test]
