@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Example Gazette</title>
+    <link>https://gazette.example.com/</link>
+    <description>Fake local news for tests.</description>
+    <item>
+      <title>Bakery wins regional prize</title>
+      <link>https://gazette.example.com/bakery</link>
+      <pubDate>Wed, 16 Dec 2026 09:00:00 GMT</pubDate>
+      <description>The sourdough impressed the judges.</description>
+    </item>
+    <item>
+      <title>Town council approves new park</title>
+      <link>https://gazette.example.com/park</link>
+      <pubDate>Sat, 19 Dec 2026 08:00:00 GMT</pubDate>
+      <description><![CDATA[<p>The park will open next spring &amp; include a <b>pond</b>.</p><img src="https://gazette.example.com/park.jpg">]]></description>
+    </item>
+    <item>
+      <title>Library extends opening hours</title>
+      <link>https://gazette.example.com/library</link>
+      <pubDate>Sat, 19 Dec 2026 06:00:00 GMT</pubDate>
+      <description><![CDATA[<p>Starting in January, the library in Exampleville will stay open until nine in the evening on weekdays, the board announced on Friday after a long public consultation.</p><p>Weekend hours stay the same, and the reading room will get new lamps, more chairs and a quiet corner for students preparing exams.</p>]]></description>
+    </item>
+    <item>
+      <title>Undated notice</title>
+      <link>https://gazette.example.com/notice</link>
+    </item>
+  </channel>
+</rss>

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Sample Tech Blog</title>
+  <id>urn:uuid:00000000-0000-0000-0000-000000000001</id>
+  <updated>2026-12-18T20:00:00Z</updated>
+  <link href="https://blog.example.org/"/>
+  <entry>
+    <title type="text">Vec&lt;T&gt; tips &amp; tricks</title>
+    <id>urn:uuid:00000000-0000-0000-0000-000000000002</id>
+    <link href="https://blog.example.org/vec"/>
+    <updated>2026-12-18T20:00:00Z</updated>
+    <summary type="html">&lt;p&gt;Three ways to grow a vector.&lt;/p&gt;</summary>
+  </entry>
+  <entry>
+    <title>Shipping a release</title>
+    <id>urn:uuid:00000000-0000-0000-0000-000000000003</id>
+    <link href="https://blog.example.org/release"/>
+    <updated>2026-12-18T14:00:00Z</updated>
+    <content type="html">&lt;p&gt;Notes from our &lt;em&gt;latest&lt;/em&gt; release.&lt;/p&gt;</content>
+  </entry>
+</feed>
