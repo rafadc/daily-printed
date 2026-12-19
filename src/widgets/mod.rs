@@ -5,11 +5,12 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 pub mod hackernews;
+pub mod puzzles;
 pub mod weather;
 
 /// Every widget, in the order the settings page offers them. Register new widgets here.
 pub fn registry() -> Vec<Box<dyn Widget>> {
-    vec![Box::new(hackernews::HackerNews), Box::new(weather::Weather)]
+    vec![Box::new(hackernews::HackerNews), Box::new(weather::Weather), Box::new(puzzles::Puzzles)]
 }
 
 pub fn find(id: &str) -> Option<Box<dyn Widget>> {

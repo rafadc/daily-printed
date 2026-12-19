@@ -20,6 +20,9 @@ newspaper-style PDF and sends it to your CUPS printer.
     or first paragraphs).
   - *Weather by hours*: today's hourly temperature, chance of rain and conditions,
     min/max, sunrise and sunset, from [Open-Meteo](https://open-meteo.com) (no API key).
+  - *Puzzles*: a daily Sudoku (one solution, easy/medium/hard) and a word search
+    (built-in English or Spanish words, or your own list), generated locally from the
+    date, with yesterday's solutions in small print. No network.
 - **Optional agent**: Anthropic (Claude) or any OpenAI-compatible server
   (Ollama, llama.cpp, OpenAI…). Without one, everything works in plain mode.
 - **Reproducible PDFs**: rendered with an embedded [Typst](https://typst.app)
