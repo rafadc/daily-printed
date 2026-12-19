@@ -67,7 +67,7 @@ const PREAMBLE: &str = r##"
   line(length: 100%, stroke: 1pt + accent)
 }
 
-#let unavailable(msg) = block(inset: 6pt, stroke: (left: 2pt + muted), text(fill: muted, style: "italic", "Section unavailable: " + msg))
+#let unavailable(msg) = block(inset: 6pt, stroke: (left: 2pt + muted), text(fill: muted, style: "italic", "Could not load: " + msg))
 "##;
 
 pub fn source(ed: &Edition) -> String {
@@ -98,6 +98,29 @@ pub fn source(ed: &Edition) -> String {
         }
     }
     src
+}
+
+/// Compile the edition. If that fails, compile each section on its own, turn the ones that break
+/// into a "could not load" note, and try again, so one bad widget never blanks the paper.
+/// CPU-bound: call from `spawn_blocking` in async code.
+pub fn edition_pdf(ed: &mut Edition) -> Result<Vec<u8>> {
+    match pdf(source(ed)) {
+        Ok(bytes) => return Ok(bytes),
+        Err(e) => eprintln!("edition did not render ({e:#}); checking sections one by one"),
+    }
+    for s in ed.pages.iter_mut().flatten().filter(|s| s.body.is_ok()) {
+        let alone = Edition {
+            title: String::new(),
+            date: String::new(),
+            color: false,
+            editorial: None,
+            pages: vec![vec![RenderedSection { title: s.title.clone(), body: s.body.clone() }]],
+        };
+        if let Err(e) = pdf(source(&alone)) {
+            s.body = Err(format!("{e:#}"));
+        }
+    }
+    pdf(source(ed))
 }
 
 /// Compile Typst source to PDF bytes. CPU-bound: call from `spawn_blocking` in async code.

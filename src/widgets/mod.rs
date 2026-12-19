@@ -66,16 +66,45 @@ impl Field {
     }
 
     /// Convert a submitted form value (None = absent, e.g. unchecked box) to a typed TOML value.
-    pub fn parse(&self, raw: Option<&str>) -> toml::Value {
-        match (&self.kind, raw) {
-            (FieldKind::Bool, v) => toml::Value::Boolean(v.is_some()),
+    /// `Err` is a message for the user; invalid values must not be saved.
+    pub fn parse(&self, raw: Option<&str>) -> Result<toml::Value, String> {
+        match (&self.kind, raw.map(str::trim)) {
+            (FieldKind::Bool, v) => Ok(toml::Value::Boolean(v.is_some())),
+            (_, None) | (FieldKind::Number, Some("")) => Ok(self.default.clone()),
             (FieldKind::Number, Some(v)) => {
-                v.trim().parse::<i64>().map(toml::Value::Integer).unwrap_or_else(|_| self.default.clone())
+                v.parse().map(toml::Value::Integer).map_err(|_| format!("{v:?} is not a whole number"))
             }
-            (_, Some(v)) => toml::Value::String(v.trim().to_string()),
-            (_, None) => self.default.clone(),
+            (FieldKind::Select(opts), Some(v)) if !opts.contains(&v) => Err(one_of(opts)),
+            (_, Some(v)) => Ok(toml::Value::String(v.to_string())),
         }
     }
+}
+
+fn one_of(opts: &[&str]) -> String {
+    format!("must be one of: {}", opts.join(", "))
+}
+
+/// Check stored settings (config.toml can be edited by hand) before a widget runs.
+pub fn check(fields: &[Field], settings: &toml::Table) -> Result<(), String> {
+    for f in fields {
+        let Some(v) = settings.get(f.key) else { continue };
+        let ok = match f.kind {
+            FieldKind::Text => v.is_str(),
+            FieldKind::Number => v.is_integer(),
+            FieldKind::Bool => v.is_bool(),
+            FieldKind::Select(opts) => v.as_str().is_some_and(|s| opts.contains(&s)),
+        };
+        if !ok {
+            let hint = match f.kind {
+                FieldKind::Select(opts) => one_of(opts),
+                FieldKind::Number => "must be a whole number".into(),
+                FieldKind::Bool => "must be true or false".into(),
+                FieldKind::Text => "must be text".into(),
+            };
+            return Err(format!("invalid setting {} = {v}: {hint}", f.key));
+        }
+    }
+    Ok(())
 }
 
 /// Section settings with every missing key filled from the field defaults.
@@ -127,10 +156,24 @@ mod tests {
     #[test]
     fn field_parse() {
         let n = Field::new("n", "N", FieldKind::Number, 5);
-        assert_eq!(n.parse(Some(" 12 ")), toml::Value::Integer(12));
-        assert_eq!(n.parse(Some("nope")), toml::Value::Integer(5));
+        assert_eq!(n.parse(Some(" 12 ")), Ok(toml::Value::Integer(12)));
+        assert_eq!(n.parse(Some("")), Ok(toml::Value::Integer(5)));
+        assert!(n.parse(Some("nope")).is_err());
         let b = Field::new("b", "B", FieldKind::Bool, true);
-        assert_eq!(b.parse(None), toml::Value::Boolean(false));
-        assert_eq!(b.parse(Some("on")), toml::Value::Boolean(true));
+        assert_eq!(b.parse(None), Ok(toml::Value::Boolean(false)));
+        assert_eq!(b.parse(Some("on")), Ok(toml::Value::Boolean(true)));
+    }
+
+    #[test]
+    fn select_rejects_values_outside_its_options() {
+        let u = Field::new("units", "Units", FieldKind::Select(&["celsius", "fahrenheit"]), "celsius");
+        assert_eq!(u.parse(Some("fahrenheit")), Ok("fahrenheit".into()));
+        assert_eq!(u.parse(Some("kelvin")), Err("must be one of: celsius, fahrenheit".into()));
+        let mut s = toml::Table::new();
+        s.insert("units".into(), "kelvin".into());
+        let fields = [u];
+        assert!(check(&fields, &s).unwrap_err().contains("units"));
+        s.insert("units".into(), "celsius".into());
+        assert_eq!(check(&fields, &s), Ok(()));
     }
 }

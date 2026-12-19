@@ -5,7 +5,9 @@ use crate::llm;
 use crate::render::{self, Edition, RenderedSection};
 use crate::widgets::{self, Ctx};
 use anyhow::{Context, Result, bail};
+use futures::FutureExt;
 use futures::future::join_all;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -46,18 +48,18 @@ pub async fn build(cfg: &Config) -> Result<Vec<u8>> {
         }
     }
 
-    let edition = Edition {
+    let mut edition = Edition {
         title: cfg.title.clone(),
         date: chrono::Local::now().format("%A, %-d %B %Y").to_string(),
         color: cfg.printer.color,
         editorial,
         pages: pages.into_iter().map(|p| p.into_iter().map(|(s, _)| s).collect()).collect(),
     };
-    let src = render::source(&edition);
-    tokio::task::spawn_blocking(move || render::pdf(src)).await?
+    tokio::task::spawn_blocking(move || render::edition_pdf(&mut edition)).await?
 }
 
-/// One section; failures become an "unavailable" note on the page instead of failing the edition.
+/// One section; failures (bad settings, errors, panics, timeouts) become a "could not load" note
+/// on the page instead of failing the edition.
 async fn section(s: &crate::config::Section, ctx: &Ctx<'_>) -> (RenderedSection, Option<String>) {
     let Some(w) = widgets::find(&s.widget) else {
         let body = Err(format!("unknown widget {:?}", s.widget));
@@ -68,14 +70,18 @@ async fn section(s: &crate::config::Section, ctx: &Ctx<'_>) -> (RenderedSection,
         "" => w.name().to_string(),
         t => t.to_string(),
     };
-    match tokio::time::timeout(Duration::from_secs(180), w.fetch(&settings, ctx)).await {
-        Ok(Ok(out)) => (RenderedSection { title, body: Ok(out.typst) }, Some(out.digest)),
-        Ok(Err(e)) => {
-            eprintln!("section {}: {e:#}", w.id());
-            (RenderedSection { title, body: Err(format!("{e:#}")) }, None)
-        }
-        Err(_) => (RenderedSection { title, body: Err("timed out".into()) }, None),
+    if let Err(e) = widgets::check(&w.fields(), &settings) {
+        return (RenderedSection { title, body: Err(e) }, None);
     }
+    let fetch = AssertUnwindSafe(w.fetch(&settings, ctx)).catch_unwind();
+    let body = match tokio::time::timeout(Duration::from_secs(180), fetch).await {
+        Ok(Ok(Ok(out))) => return (RenderedSection { title, body: Ok(out.typst) }, Some(out.digest)),
+        Ok(Ok(Err(e))) => format!("{e:#}"),
+        Ok(Err(_)) => "the widget crashed".into(),
+        Err(_) => "timed out".into(),
+    };
+    eprintln!("section {}: {body}", w.id());
+    (RenderedSection { title, body: Err(body) }, None)
 }
 
 pub fn lp_args(p: &Printer, file: &Path) -> Vec<String> {
@@ -131,6 +137,34 @@ pub async fn printers() -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Section;
+
+    /// The reported bug: an invalid widget setting must give an edition with a note, not nothing.
+    #[tokio::test]
+    async fn failing_widget_yields_edition_with_error_note() {
+        let http = reqwest::Client::new();
+        let ctx = Ctx { http: &http, llm: None };
+        let mut s = Section { widget: "weather".into(), page: 1, settings: Default::default() };
+        s.settings.insert("units".into(), "kelvin".into());
+        let (bad_settings, digest) = section(&s, &ctx).await; // fails before any network call
+        assert!(digest.is_none());
+        assert!(bad_settings.body.as_ref().unwrap_err().contains("celsius, fahrenheit"));
+
+        let broken_typst = RenderedSection { title: "Broken".into(), body: Ok("#nope(".into()) };
+        let fine = RenderedSection { title: "Fine".into(), body: Ok("All good.".into()) };
+        let mut ed = Edition {
+            title: "Test".into(),
+            date: "today".into(),
+            color: false,
+            editorial: None,
+            pages: vec![vec![bad_settings, broken_typst, fine]],
+        };
+        let pdf = render::edition_pdf(&mut ed).unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        let src = render::source(&ed);
+        assert_eq!(src.matches("unavailable(\"").count(), 2, "{src}");
+        assert!(src.contains("All good."));
+    }
 
     #[test]
     fn lp_options() {

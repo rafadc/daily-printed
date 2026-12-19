@@ -38,8 +38,7 @@ impl Widget for Weather {
             "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}\
              &hourly=temperature_2m,precipitation_probability,weather_code\
              &daily=temperature_2m_max,temperature_2m_min,sunrise,sunset\
-             &timezone=auto&forecast_days=1&temperature_unit={}",
-            if units == "fahrenheit" { "fahrenheit" } else { "celsius" }
+             &timezone=auto&forecast_days=1&temperature_unit={units}"
         );
         let body = ctx.http.get(url).send().await?.error_for_status()?.text().await?;
         let day = parse(&body)?;
