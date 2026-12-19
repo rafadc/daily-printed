@@ -18,6 +18,9 @@ newspaper-style PDF and sends it to your CUPS printer.
   - *Hacker News*: top stories with points, comments, domain and a short summary of
     the linked page (LLM summary when configured, otherwise the page's description
     or first paragraphs).
+  - *RSS / Atom headlines*: latest items from a list of feeds, grouped by feed, with
+    a cleaned-up summary from the feed's description. Items per feed or in total,
+    and a maximum age in hours.
   - *Weather by hours*: today's hourly temperature, chance of rain and conditions,
     min/max, sunrise and sunset, from [Open-Meteo](https://open-meteo.com) (no API key).
   - *Puzzles*: a daily Sudoku (one solution, easy/medium/hard) and a word search

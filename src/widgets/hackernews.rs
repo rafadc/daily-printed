@@ -173,7 +173,7 @@ fn clean(s: &str) -> String {
 }
 
 /// Cut at a sentence end if one is reasonably close to `max`, else at a word, adding "…".
-fn truncate(s: &str, max: usize) -> String {
+pub(super) fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }
@@ -221,7 +221,7 @@ fn render(stories: &[Story]) -> Output {
 
 /// Split weighted items into `n` columns of similar weight, keeping reading order.
 /// ponytail: greedy by estimated text length; Typst has no balanced columns.
-fn balance<T>(items: Vec<(usize, T)>, n: usize) -> Vec<Vec<T>> {
+pub(super) fn balance<T>(items: Vec<(usize, T)>, n: usize) -> Vec<Vec<T>> {
     let total: usize = items.iter().map(|(w, _)| w).sum();
     let mut cols: Vec<Vec<T>> = (0..n).map(|_| vec![]).collect();
     let (mut col, mut acc) = (0, 0);
