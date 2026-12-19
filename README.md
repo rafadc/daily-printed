@@ -27,6 +27,11 @@ newspaper-style PDF and sends it to your CUPS printer.
     ["On this day" feed](https://api.wikimedia.org/wiki/Feed_API/Reference/On_this_day)
     (language configurable, no API key), plus an optional quote of the day from a
     small bundled list of public-domain quotes.
+  - *Markets*: a watchlist of stocks, ETFs, indices (`AAPL, ^GSPC, VWCE.DE`) and
+    cryptocurrencies (`crypto:bitcoin`) with last price, daily change and a 30-day
+    sparkline. Stocks come from the Yahoo Finance chart endpoint (unofficial and
+    undocumented, it may break without notice), crypto from the
+    [CoinGecko](https://www.coingecko.com/en/api) public API. No API keys.
 - **Optional agent**: Anthropic (Claude) or any OpenAI-compatible server
   (Ollama, llama.cpp, OpenAI…). Without one, everything works in plain mode.
 - **Reproducible PDFs**: rendered with an embedded [Typst](https://typst.app)
