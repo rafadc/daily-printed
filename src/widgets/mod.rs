@@ -5,6 +5,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 
 pub mod hackernews;
+pub mod markets;
 pub mod onthisday;
 pub mod puzzles;
 pub mod weather;
@@ -16,6 +17,7 @@ pub fn registry() -> Vec<Box<dyn Widget>> {
         Box::new(weather::Weather),
         Box::new(puzzles::Puzzles),
         Box::new(onthisday::OnThisDay),
+        Box::new(markets::Markets),
     ]
 }
 
