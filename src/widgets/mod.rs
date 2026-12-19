@@ -4,6 +4,7 @@ use crate::llm::Llm;
 use anyhow::Result;
 use async_trait::async_trait;
 
+pub mod agenda;
 pub mod editorial;
 pub mod hackernews;
 pub mod markets;
@@ -20,6 +21,7 @@ pub fn registry() -> Vec<Box<dyn Widget>> {
         Box::new(onthisday::OnThisDay),
         Box::new(markets::Markets),
         Box::new(editorial::Editorial),
+        Box::new(agenda::Agenda),
     ]
 }
 
@@ -66,7 +68,6 @@ pub enum FieldKind {
     Select(&'static [&'static str]),
     /// A credential: stored like `Text`, but never echoed back by the settings page.
     /// Submitting it blank keeps the stored value.
-    #[allow(dead_code)] // remove once a widget declares a Secret field
     Secret,
 }
 
