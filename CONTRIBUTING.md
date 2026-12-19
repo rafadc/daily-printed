@@ -88,3 +88,23 @@ Guidelines:
   `muted` (grey), `kicker(..)`, `columns(..)`, `table(..)` and anything else in Typst.
   Keep it readable in black & white.
 - Add a test with a fixture for any parsing logic.
+
+### Credentials
+
+Declare tokens, passwords and private URLs as `FieldKind::Secret` with an empty
+default. The settings page shows a password input that never contains the stored
+value; submitting it blank keeps the stored value and a "Forget stored value" box
+removes it. Never put a secret in `Output`, error messages or logs.
+
+Also accept an environment variable, so the secret can stay out of `config.toml`.
+The stored value wins; the variable is the fallback (like the LLM API key):
+
+```rust
+Field::new("token", "API token (or DAILY_PRINTED_MYSERVICE_TOKEN)", FieldKind::Secret, ""),
+
+// in fetch:
+let token = match get_str(settings, "token") {
+    "" => std::env::var("DAILY_PRINTED_MYSERVICE_TOKEN").unwrap_or_default(),
+    t => t.to_string(),
+};
+```

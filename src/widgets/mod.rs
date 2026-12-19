@@ -62,6 +62,10 @@ pub enum FieldKind {
     Number,
     Bool,
     Select(&'static [&'static str]),
+    /// A credential: stored like `Text`, but never echoed back by the settings page.
+    /// Submitting it blank keeps the stored value.
+    #[allow(dead_code)] // remove once a widget declares a Secret field
+    Secret,
 }
 
 impl Field {
@@ -98,17 +102,20 @@ pub fn check(fields: &[Field], settings: &toml::Table) -> Result<(), String> {
     for f in fields {
         let Some(v) = settings.get(f.key) else { continue };
         let ok = match f.kind {
-            FieldKind::Text => v.is_str(),
+            FieldKind::Text | FieldKind::Secret => v.is_str(),
             FieldKind::Number => v.is_integer(),
             FieldKind::Bool => v.is_bool(),
             FieldKind::Select(opts) => v.as_str().is_some_and(|s| opts.contains(&s)),
         };
         if !ok {
+            if let FieldKind::Secret = f.kind {
+                return Err(format!("invalid setting {}: must be text", f.key)); // don't echo it
+            }
             let hint = match f.kind {
                 FieldKind::Select(opts) => one_of(opts),
                 FieldKind::Number => "must be a whole number".into(),
                 FieldKind::Bool => "must be true or false".into(),
-                FieldKind::Text => "must be text".into(),
+                FieldKind::Text | FieldKind::Secret => "must be text".into(),
             };
             return Err(format!("invalid setting {} = {v}: {hint}", f.key));
         }
@@ -171,6 +178,14 @@ mod tests {
         let b = Field::new("b", "B", FieldKind::Bool, true);
         assert_eq!(b.parse(None), Ok(toml::Value::Boolean(false)));
         assert_eq!(b.parse(Some("on")), Ok(toml::Value::Boolean(true)));
+    }
+
+    #[test]
+    fn invalid_secret_is_reported_without_its_value() {
+        let mut s = toml::Table::new();
+        s.insert("token".into(), 12345.into());
+        let err = check(&[Field::new("token", "Token", FieldKind::Secret, "")], &s).unwrap_err();
+        assert!(err.contains("token") && !err.contains("12345"), "{err}");
     }
 
     #[test]

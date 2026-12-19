@@ -194,12 +194,7 @@ fn from_form(f: &HashMap<String, String>, old: &Config) -> (Config, HashMap<Stri
     cfg.llm.model = s("llm_model");
     cfg.llm.base_url = s("llm_base_url");
     cfg.llm.editorial = on("llm_editorial");
-    if !s("llm_api_key").is_empty() {
-        cfg.llm.api_key = s("llm_api_key"); // blank keeps the stored key
-    }
-    if on("llm_api_key_clear") {
-        cfg.llm.api_key.clear();
-    }
+    cfg.llm.api_key = secret_from_form(f, "llm_api_key", &old.llm.api_key);
 
     let mut sections = vec![];
     for (i, old_section) in old.sections.iter().enumerate() {
@@ -212,6 +207,13 @@ fn from_form(f: &HashMap<String, String>, old: &Config) -> (Config, HashMap<Stri
         if let Some(w) = widgets::find(&sec.widget) {
             for field in w.fields() {
                 let name = p(&format!("f_{}", field.key));
+                if let FieldKind::Secret = field.kind {
+                    match secret_from_form(f, &name, widgets::get_str(&sec.settings, field.key)) {
+                        v if v.is_empty() => sec.settings.remove(field.key),
+                        v => sec.settings.insert(field.key.into(), v.into()),
+                    };
+                    continue;
+                }
                 let raw = f.get(&name).map(String::as_str);
                 match field.parse(raw) {
                     Ok(v) => {
@@ -229,6 +231,26 @@ fn from_form(f: &HashMap<String, String>, old: &Config) -> (Config, HashMap<Stri
     sections.sort_by(|a, b| a.0.total_cmp(&b.0)); // stable: ties keep current order
     cfg.sections = sections.into_iter().map(|(_, s)| s).collect();
     (cfg, errors)
+}
+
+/// New value of a secret input: blank keeps `stored`, the `{name}_clear` box empties it.
+fn secret_from_form(f: &HashMap<String, String>, name: &str, stored: &str) -> String {
+    match f.get(name).map(|v| v.trim()) {
+        _ if f.contains_key(&format!("{name}_clear")) => String::new(),
+        Some(v) if !v.is_empty() => v.to_string(),
+        _ => stored.to_string(),
+    }
+}
+
+/// Password input that never echoes the stored value, plus its clear box (see `secret_from_form`).
+/// `label` and `error` are HTML.
+fn secret_input(label: &str, name: &str, stored: bool, empty_hint: &str, error: &str) -> String {
+    let hint = if stored { "stored (leave blank to keep)" } else { empty_hint };
+    format!(
+        "<label>{label} <input type=password name={name} autocomplete=off placeholder=\"{}\">{error}</label>\
+         <label><input type=checkbox name={name}_clear> Forget stored value</label>",
+        esc(hint)
+    )
 }
 
 /// Banners and per-field errors shown on the settings page.
@@ -308,6 +330,10 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
                         toml::Value::String(s) => s.clone(),
                         other => other.to_string(),
                     };
+                    let error = notice
+                        .fields
+                        .get(&n)
+                        .map_or(String::new(), |e| format!(" <span class=err>{}</span>", esc(e)));
                     let input = match field.kind {
                         FieldKind::Text => format!("<input name={n} value=\"{}\">", esc(&vs)),
                         FieldKind::Number => {
@@ -322,11 +348,12 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
                                 .map(|o| format!("<option{}>{}</option>", selected(*o == vs), esc(o)))
                                 .collect::<String>()
                         ),
+                        FieldKind::Secret => {
+                            let stored = !widgets::get_str(&settings, field.key).is_empty();
+                            h.push_str(&secret_input(&esc(field.label), &n, stored, "", &error));
+                            continue;
+                        }
                     };
-                    let error = notice
-                        .fields
-                        .get(&n)
-                        .map_or(String::new(), |e| format!(" <span class=err>{}</span>", esc(e)));
                     let _ = write!(h, "<label>{} {input}{error}</label>", esc(field.label));
                 }
             }
@@ -380,8 +407,7 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
            <option value=anthropic{}>Anthropic (Claude)</option>\
            <option value=openai{}>OpenAI-compatible (Ollama, llama.cpp, OpenAI…)</option></select></label>\
          <label>Model <input name=llm_model value=\"{}\" placeholder=\"{} / {}\"></label>\
-         <label>API key <input type=password name=llm_api_key autocomplete=off placeholder=\"{}\"></label>\
-         <label><input type=checkbox name=llm_api_key_clear> Forget stored key</label>\
+         {}\
          <label>Base URL (OpenAI-compatible) <input name=llm_base_url value=\"{}\" placeholder=\"{}\"></label>\
          <label><input type=checkbox name=llm_editorial{}> Write a front-page editorial</label></fieldset>",
         selected(provider == "none" || provider.is_empty()),
@@ -390,11 +416,13 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
         esc(&cfg.llm.model),
         crate::llm::ANTHROPIC_DEFAULT_MODEL,
         crate::llm::OPENAI_DEFAULT_MODEL,
-        if cfg.llm.api_key.is_empty() {
-            "empty: uses ANTHROPIC_API_KEY / OPENAI_API_KEY"
-        } else {
-            "stored (leave blank to keep)"
-        },
+        secret_input(
+            "API key",
+            "llm_api_key",
+            !cfg.llm.api_key.is_empty(),
+            "empty: uses ANTHROPIC_API_KEY / OPENAI_API_KEY",
+            ""
+        ),
         esc(&cfg.llm.base_url),
         crate::llm::OPENAI_DEFAULT_BASE_URL,
         checked(cfg.llm.editorial),
@@ -507,6 +535,25 @@ mod tests {
         assert_eq!(cfg.llm.api_key, "sk-secret");
         let html = settings_html(&old, Ok(vec![]), Notice::default(), false);
         assert!(!html.contains("sk-secret"));
+    }
+
+    #[test]
+    fn secret_inputs_never_echo_and_keep_or_clear_the_stored_value() {
+        let html = secret_input("Token", "s0_f_token", true, "", "");
+        assert!(html.contains("type=password") && html.contains("stored (leave blank to keep)"));
+        assert!(!html.contains("value="));
+        let form = |pairs: &[(&str, &str)]| -> HashMap<String, String> {
+            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+        };
+        assert_eq!(secret_from_form(&form(&[("t", " ")]), "t", "old"), "old");
+        assert_eq!(secret_from_form(&form(&[]), "t", "old"), "old");
+        assert_eq!(secret_from_form(&form(&[("t", "new")]), "t", "old"), "new");
+        assert_eq!(secret_from_form(&form(&[("t", ""), ("t_clear", "on")]), "t", "old"), "");
+        // The LLM key goes through the same helpers.
+        let mut old = Config::default();
+        old.llm.api_key = "sk-secret".into();
+        let (cfg, _) = from_form(&form(&[("llm_api_key_clear", "on")]), &old);
+        assert_eq!(cfg.llm.api_key, "");
     }
 
     #[tokio::test]
