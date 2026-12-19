@@ -17,6 +17,7 @@ pub mod puzzles;
 pub mod rss;
 pub mod sports;
 pub mod tasks;
+pub mod transport;
 pub mod weather;
 
 /// Every widget, in the order the settings page offers them. Register new widgets here.
@@ -36,6 +37,7 @@ pub fn registry() -> Vec<Box<dyn Widget>> {
         Box::new(homeassistant::HomeAssistant),
         Box::new(podcasts::Podcasts),
         Box::new(sports::Sports),
+        Box::new(transport::Transport),
     ]
 }
 

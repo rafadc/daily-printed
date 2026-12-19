@@ -68,6 +68,10 @@ newspaper-style PDF and sends it to your CUPS printer.
     [TheSportsDB](https://www.thesportsdb.com). Teams are names or TheSportsDB ids.
     Works with the free test key; set your own in the section settings or
     `DAILY_PRINTED_SPORTSDB_KEY`.
+  - *Public transport*: planned departures from your stops in a morning time window
+    (line, destination, time; cancellations struck through), optionally only some
+    lines, from the open [Transitous](https://transitous.org) API (no API key).
+    Stops are found by name; times are shown in the server's time zone (`TZ`).
 - **Optional agent**: Anthropic (Claude) or any OpenAI-compatible server
   (Ollama, llama.cpp, OpenAI…). Without one, everything works in plain mode.
 - **Reproducible PDFs**: rendered with an embedded [Typst](https://typst.app)
