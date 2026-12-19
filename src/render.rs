@@ -9,7 +9,6 @@ pub struct Edition {
     pub title: String,
     pub date: String,
     pub color: bool,
-    pub editorial: Option<String>,
     /// One entry per newspaper page.
     pub pages: Vec<Vec<RenderedSection>>,
 }
@@ -80,12 +79,6 @@ pub fn source(ed: &Edition) -> String {
     for (i, page) in ed.pages.iter().enumerate() {
         if i == 0 {
             src.push_str("#masthead()\n");
-            if let Some(e) = &ed.editorial {
-                src.push_str(&format!(
-                    "#block(inset: (y: 4pt), columns(2, gutter: 1.4em, {{ kicker(\"From the editor\"); linebreak(); text(size: 10.5pt, {}) }}))\n",
-                    text(e)
-                ));
-            }
         } else {
             src.push_str("#pagebreak()\n#running-head()\n");
         }
@@ -113,7 +106,6 @@ pub fn edition_pdf(ed: &mut Edition) -> Result<Vec<u8>> {
             title: String::new(),
             date: String::new(),
             color: false,
-            editorial: None,
             pages: vec![vec![RenderedSection { title: s.title.clone(), body: s.body.clone() }]],
         };
         if let Err(e) = pdf(source(&alone)) {
@@ -140,9 +132,8 @@ mod tests {
             title: "The #Daily \"Printed\"".into(),
             date: "Saturday, 19 December 2026".into(),
             color: true,
-            editorial: Some("A quiet day. *Not bold* $x$ #pagebreak()".into()),
             pages: vec![
-                vec![RenderedSection { title: "News".into(), body: Ok("#lorem(80)".into()) }],
+                vec![RenderedSection { title: "News *#x*".into(), body: Ok("#lorem(80)".into()) }],
                 vec![RenderedSection { title: "Weather".into(), body: Err("timeout <x>".into()) }],
             ],
         };

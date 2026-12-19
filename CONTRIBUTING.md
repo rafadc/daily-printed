@@ -21,7 +21,7 @@ and never commit real configs or API keys.
 | `src/main.rs` | CLI and the daily scheduler |
 | `src/config.rs` | `config.toml` model, load/save, page layout |
 | `src/web.rs` | Settings page (axum, plain HTML forms) |
-| `src/edition.rs` | Builds an edition (fetch sections, editorial, render) and prints it with `lp` |
+| `src/edition.rs` | Builds an edition (fetch sections, then editorials, render) and prints it with `lp` |
 | `src/render.rs` | Typst template and PDF compilation |
 | `src/llm.rs` | `Llm` trait with Anthropic and OpenAI-compatible providers |
 | `src/widgets/` | The widget trait, registry and widgets |
@@ -62,7 +62,7 @@ impl Widget for Quote {
             // Typst markup. ALWAYS pass external text through `text()`, which makes a
             // Typst string literal, so `#`, `*`, `$`… in the data can't break the layout.
             typst: format!("#text(size: 14pt, style: \"italic\", {})\\\n— #{}", text(quote), text(author)),
-            // Plain text the agent reads when writing the front-page editorial.
+            // Plain text the editorial widget reads to sum up the edition.
             digest: format!("Quote: {quote} ({author})"),
         })
     }
@@ -88,6 +88,8 @@ Guidelines:
   `muted` (grey), `kicker(..)`, `columns(..)`, `table(..)` and anything else in Typst.
   Keep it readable in black & white.
 - Add a test with a fixture for any parsing logic.
+- Put the most important item on the first line of `digest`: without an LLM the
+  editorial prints that line as the section's headline.
 
 ### Credentials
 

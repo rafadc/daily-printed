@@ -193,7 +193,6 @@ fn from_form(f: &HashMap<String, String>, old: &Config) -> (Config, HashMap<Stri
     cfg.llm.provider = s("llm_provider");
     cfg.llm.model = s("llm_model");
     cfg.llm.base_url = s("llm_base_url");
-    cfg.llm.editorial = on("llm_editorial");
     cfg.llm.api_key = secret_from_form(f, "llm_api_key", &old.llm.api_key);
 
     let mut sections = vec![];
@@ -408,8 +407,7 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
            <option value=openai{}>OpenAI-compatible (Ollama, llama.cpp, OpenAI…)</option></select></label>\
          <label>Model <input name=llm_model value=\"{}\" placeholder=\"{} / {}\"></label>\
          {}\
-         <label>Base URL (OpenAI-compatible) <input name=llm_base_url value=\"{}\" placeholder=\"{}\"></label>\
-         <label><input type=checkbox name=llm_editorial{}> Write a front-page editorial</label></fieldset>",
+         <label>Base URL (OpenAI-compatible) <input name=llm_base_url value=\"{}\" placeholder=\"{}\"></label></fieldset>",
         selected(provider == "none" || provider.is_empty()),
         selected(provider == "anthropic"),
         selected(provider == "openai"),
@@ -425,7 +423,6 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
         ),
         esc(&cfg.llm.base_url),
         crate::llm::OPENAI_DEFAULT_BASE_URL,
-        checked(cfg.llm.editorial),
     );
 
     h.push_str(

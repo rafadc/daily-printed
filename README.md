@@ -4,7 +4,7 @@ A self-hosted daily newspaper, written by an agent, printed on your own printer.
 
 Daily Printed runs at home as a single binary. Every day it fetches the things you
 care about (Hacker News, the weather, …), optionally asks an LLM to summarize
-articles and write a short front-page editorial, lays everything out as a
+articles and write a short editorial, lays everything out as a
 newspaper-style PDF and sends it to your CUPS printer.
 
 ![Settings page](docs/settings.png)
@@ -32,6 +32,11 @@ newspaper-style PDF and sends it to your CUPS printer.
     sparkline. Stocks come from the Yahoo Finance chart endpoint (unofficial and
     undocumented, it may break without notice), crypto from the
     [CoinGecko](https://www.coingecko.com/en/api) public API. No API keys.
+  - *Editorial*: a short opening column about the rest of the edition (all pages, or
+    only its own page), written by the LLM in the length and tone you pick. Without an
+    LLM it prints an "In today's edition" list of each section's headline. Configs
+    from before it was a widget that had "write a front-page editorial" on (with an
+    LLM set up) get one at the top of page 1 automatically.
 - **Optional agent**: Anthropic (Claude) or any OpenAI-compatible server
   (Ollama, llama.cpp, OpenAI…). Without one, everything works in plain mode.
 - **Reproducible PDFs**: rendered with an embedded [Typst](https://typst.app)

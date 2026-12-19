@@ -1,8 +1,9 @@
-//! Build today's edition (fetch every section, optional editorial, render) and print it.
+//! Build today's edition (fetch every section, then the editorials, render) and print it.
 
 use crate::config::{Config, Printer};
 use crate::llm;
 use crate::render::{self, Edition, RenderedSection};
+use crate::widgets::editorial::{self, Digest};
 use crate::widgets::{self, Ctx};
 use anyhow::{Context, Result, bail};
 use futures::FutureExt;
@@ -22,28 +23,27 @@ pub async fn build(cfg: &Config) -> Result<Vec<u8>> {
     });
     let ctx = Ctx { http: &http, llm: llm.as_deref() };
 
-    let pages =
-        join_all(cfg.layout().into_iter().map(|page| join_all(page.into_iter().map(|s| section(s, &ctx)))))
-            .await;
-
-    let mut editorial = None;
-    if let (Some(llm), true) = (ctx.llm, cfg.llm.editorial) {
-        let digest: String =
-            pages.iter().flatten().filter_map(|(_, d)| d.as_deref()).collect::<Vec<_>>().join("\n\n");
-        if !digest.is_empty() {
-            let prompt = format!("Today's sections:\n\n{digest}");
-            match llm
-                .complete(
-                    "You are the editor of a small personal newspaper printed every morning. Write a short \
-                     front-page editorial (80-130 words) tying together the most interesting items below. \
-                     Warm, concise, no headings, no markdown, no lists.",
-                    &prompt,
-                    500,
-                )
-                .await
-            {
-                Ok(e) => editorial = Some(e),
-                Err(e) => eprintln!("editorial failed: {e:#}"),
+    // Editorials sum up the other sections, so they run once those are done.
+    let layout = cfg.layout();
+    let mut pages = join_all(layout.iter().map(|page| {
+        join_all(page.iter().map(|s| async {
+            if s.widget == editorial::ID { None } else { Some(section(s, &ctx, 0, &[]).await) }
+        }))
+    }))
+    .await;
+    let digests: Vec<Digest> = pages
+        .iter()
+        .enumerate()
+        .flat_map(|(i, page)| {
+            page.iter().flatten().filter_map(move |(s, d)| {
+                Some(Digest { page: i + 1, title: s.title.clone(), digest: d.clone()? })
+            })
+        })
+        .collect();
+    for (i, (page, done)) in layout.iter().zip(&mut pages).enumerate() {
+        for (s, out) in page.iter().zip(done) {
+            if out.is_none() {
+                *out = Some(section(s, &ctx, i + 1, &digests).await);
             }
         }
     }
@@ -52,15 +52,19 @@ pub async fn build(cfg: &Config) -> Result<Vec<u8>> {
         title: cfg.title.clone(),
         date: chrono::Local::now().format("%A, %-d %B %Y").to_string(),
         color: cfg.printer.color,
-        editorial,
-        pages: pages.into_iter().map(|p| p.into_iter().map(|(s, _)| s).collect()).collect(),
+        pages: pages.into_iter().map(|p| p.into_iter().flatten().map(|(s, _)| s).collect()).collect(),
     };
     tokio::task::spawn_blocking(move || render::edition_pdf(&mut edition)).await?
 }
 
-/// One section; failures (bad settings, errors, panics, timeouts) become a "could not load" note
+/// One section; `page` and `edition` are what an editorial on that page sums up. Failures (bad settings, errors, panics, timeouts) become a "could not load" note
 /// on the page instead of failing the edition.
-async fn section(s: &crate::config::Section, ctx: &Ctx<'_>) -> (RenderedSection, Option<String>) {
+async fn section(
+    s: &crate::config::Section,
+    ctx: &Ctx<'_>,
+    page: usize,
+    edition: &[Digest],
+) -> (RenderedSection, Option<String>) {
     let Some(w) = widgets::find(&s.widget) else {
         let body = Err(format!("unknown widget {:?}", s.widget));
         return (RenderedSection { title: s.widget.clone(), body }, None);
@@ -73,7 +77,12 @@ async fn section(s: &crate::config::Section, ctx: &Ctx<'_>) -> (RenderedSection,
     if let Err(e) = widgets::check(&w.fields(), &settings) {
         return (RenderedSection { title, body: Err(e) }, None);
     }
-    let fetch = AssertUnwindSafe(w.fetch(&settings, ctx)).catch_unwind();
+    let fetch = if w.id() == editorial::ID {
+        editorial::write(&settings, ctx, page, edition).boxed()
+    } else {
+        w.fetch(&settings, ctx)
+    };
+    let fetch = AssertUnwindSafe(fetch).catch_unwind();
     let body = match tokio::time::timeout(Duration::from_secs(180), fetch).await {
         Ok(Ok(Ok(out))) => return (RenderedSection { title, body: Ok(out.typst) }, Some(out.digest)),
         Ok(Ok(Err(e))) => format!("{e:#}"),
@@ -146,7 +155,7 @@ mod tests {
         let ctx = Ctx { http: &http, llm: None };
         let mut s = Section { widget: "weather".into(), page: 1, settings: Default::default() };
         s.settings.insert("units".into(), "kelvin".into());
-        let (bad_settings, digest) = section(&s, &ctx).await; // fails before any network call
+        let (bad_settings, digest) = section(&s, &ctx, 1, &[]).await; // fails before any network call
         assert!(digest.is_none());
         assert!(bad_settings.body.as_ref().unwrap_err().contains("celsius, fahrenheit"));
 
@@ -156,7 +165,6 @@ mod tests {
             title: "Test".into(),
             date: "today".into(),
             color: false,
-            editorial: None,
             pages: vec![vec![bad_settings, broken_typst, fine]],
         };
         let pdf = render::edition_pdf(&mut ed).unwrap();

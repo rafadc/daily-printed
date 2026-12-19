@@ -4,6 +4,7 @@ use crate::llm::Llm;
 use anyhow::Result;
 use async_trait::async_trait;
 
+pub mod editorial;
 pub mod hackernews;
 pub mod markets;
 pub mod onthisday;
@@ -18,6 +19,7 @@ pub fn registry() -> Vec<Box<dyn Widget>> {
         Box::new(puzzles::Puzzles),
         Box::new(onthisday::OnThisDay),
         Box::new(markets::Markets),
+        Box::new(editorial::Editorial),
     ]
 }
 
@@ -46,7 +48,7 @@ pub struct Ctx<'a> {
 pub struct Output {
     /// Typst markup for the section body. Wrap all external text with [`text`].
     pub typst: String,
-    /// Plain-text digest handed to the agent for the front-page editorial.
+    /// Plain-text digest the editorial widget reads to sum up the edition.
     pub digest: String,
 }
 
