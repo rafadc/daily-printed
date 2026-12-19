@@ -2,6 +2,14 @@
 name = "daily-printed"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "A self-hosted daily newspaper, written by an agent, printed on your own printer."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/rafadc/daily-printed"
+readme = "README.md"
+keywords = ["newspaper", "printing", "cups", "typst", "self-hosted"]
+categories = ["command-line-utilities", "web-programming"]
+exclude = ["/.github", "/docs"]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -23,3 +31,6 @@ typst-pdf = "0.15"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[profile.release]
+strip = true

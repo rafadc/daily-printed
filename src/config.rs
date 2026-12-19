@@ -191,6 +191,12 @@ mod tests {
     }
 
     #[test]
+    fn example_config_parses() {
+        let cfg: Config = toml::from_str(include_str!("../config.example.toml")).unwrap();
+        assert_eq!(cfg.sections.len(), 2);
+    }
+
+    #[test]
     fn layout_always_has_requested_pages() {
         let cfg = Config { pages: 3, ..Default::default() };
         assert_eq!(cfg.layout().len(), 3);
