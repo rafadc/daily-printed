@@ -1,0 +1,88 @@
+# Contributing
+
+Thanks for helping! Issues and pull requests are welcome.
+
+## Development
+
+```sh
+cargo run -- --data-dir ./dev-data --dry-run serve   # settings page on :8080
+cargo run -- --data-dir ./dev-data preview out.pdf   # build a PDF
+cargo fmt && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+Tests must not use the network: put recorded API responses in `tests/fixtures/`
+and test the parsing. Use fake places, names and printers in examples and fixtures,
+and never commit real configs or API keys.
+
+## Layout
+
+| File | What |
+|---|---|
+| `src/main.rs` | CLI and the daily scheduler |
+| `src/config.rs` | `config.toml` model, load/save, page layout |
+| `src/web.rs` | Settings page (axum, plain HTML forms) |
+| `src/edition.rs` | Builds an edition (fetch sections, editorial, render) and prints it with `lp` |
+| `src/render.rs` | Typst template and PDF compilation |
+| `src/llm.rs` | `Llm` trait with Anthropic and OpenAI-compatible providers |
+| `src/widgets/` | The widget trait, registry and widgets |
+
+## Writing a widget
+
+A widget turns some data into one section of the paper. Users can add it several
+times, each instance with its own settings and page.
+
+1. Create `src/widgets/my_widget.rs`:
+
+```rust
+use super::{Ctx, Field, FieldKind, Output, Widget, get_str, text};
+use anyhow::Result;
+use async_trait::async_trait;
+
+pub struct Quote;
+
+#[async_trait]
+impl Widget for Quote {
+    fn id(&self) -> &'static str { "quote" }          // stored in config.toml, never change it
+    fn name(&self) -> &'static str { "Quote of the day" }
+
+    // Rendered as form fields on the settings page. Defaults fill missing keys.
+    // A "title" field, if present, is used as the section heading.
+    fn fields(&self) -> Vec<Field> {
+        vec![
+            Field::new("title", "Section title", FieldKind::Text, "Quote of the day"),
+            Field::new("author", "Author", FieldKind::Text, "Anonymous"),
+        ]
+    }
+
+    async fn fetch(&self, settings: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
+        // ctx.http is a shared reqwest client; ctx.llm is Some(..) when an LLM is configured.
+        let quote = "Simplicity is prerequisite for reliability.";
+        let author = get_str(settings, "author");
+        Ok(Output {
+            // Typst markup. ALWAYS pass external text through `text()`, which makes a
+            // Typst string literal, so `#`, `*`, `$`… in the data can't break the layout.
+            typst: format!("#text(size: 14pt, style: \"italic\", {})\\\n— #{}", text(quote), text(author)),
+            // Plain text the agent reads when writing the front-page editorial.
+            digest: format!("Quote: {quote} ({author})"),
+        })
+    }
+}
+```
+
+2. Register it in `src/widgets/mod.rs`: add `pub mod my_widget;` and
+   `Box::new(my_widget::Quote)` to `registry()`.
+
+That's it: it shows up under *Add a section* on the settings page.
+
+Guidelines:
+
+- Errors returned from `fetch` don't break the edition: the section prints
+  "Section unavailable: …" instead. Inside a list (like stories), skip or degrade
+  single items rather than failing the whole section.
+- Set timeouts on slow calls; the whole section is cut off after 3 minutes.
+- Everything must work without an LLM. Use `ctx.llm` only to improve the output,
+  and fall back when it fails.
+- In the Typst snippet you can use `accent` (red in color mode, black in B&W),
+  `muted` (grey), `kicker(..)`, `columns(..)`, `table(..)` and anything else in Typst.
+  Keep it readable in black & white.
+- Add a test with a fixture for any parsing logic.

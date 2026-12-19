@@ -1,0 +1,39 @@
+# Example config. The real one lives in your data dir (default
+# ~/.local/share/daily-printed/config.toml) and is written by the settings page.
+title = "The Daily Printed"
+pages = 2
+
+[printer]
+name = "Office_Laser"   # a CUPS destination, see `lpstat -e`
+duplex = true
+color = false
+
+[schedule]
+enabled = true
+time = "07:00"          # server local time
+
+[llm]
+provider = "none"       # "none", "anthropic" or "openai" (OpenAI-compatible, e.g. Ollama)
+model = ""              # empty = claude-sonnet-5-5 (anthropic) / llama3.2 (openai)
+api_key = ""            # empty = ANTHROPIC_API_KEY / OPENAI_API_KEY from the environment
+base_url = ""           # openai only; empty = http://localhost:11434/v1
+editorial = true
+
+[[sections]]
+widget = "hackernews"
+page = 1
+[sections.settings]
+title = "Hacker News"
+count = 8
+summaries = true
+
+[[sections]]
+widget = "weather"
+page = 2
+[sections.settings]
+title = "Weather"
+location = "Springfield"
+latitude = ""
+longitude = ""
+units = "celsius"
+step = 2

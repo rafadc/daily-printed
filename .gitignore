@@ -1,0 +1,5 @@
+/target
+*.pdf
+*.png
+!docs/*.png
+!docs/*.pdf
