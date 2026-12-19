@@ -23,6 +23,10 @@ newspaper-style PDF and sends it to your CUPS printer.
   - *Puzzles*: a daily Sudoku (one solution, easy/medium/hard) and a word search
     (built-in English or Spanish words, or your own list), generated locally from the
     date, with yesterday's solutions in small print. No network.
+  - *On this day*: events, births and deaths for today's date from Wikipedia's
+    ["On this day" feed](https://api.wikimedia.org/wiki/Feed_API/Reference/On_this_day)
+    (language configurable, no API key), plus an optional quote of the day from a
+    small bundled list of public-domain quotes.
 - **Optional agent**: Anthropic (Claude) or any OpenAI-compatible server
   (Ollama, llama.cpp, OpenAI…). Without one, everything works in plain mode.
 - **Reproducible PDFs**: rendered with an embedded [Typst](https://typst.app)
