@@ -49,6 +49,9 @@ newspaper-style PDF and sends it to your CUPS printer.
     sender, subject, time and a one-line summary (LLM when configured, otherwise the
     first lines of the body). Read-only: messages are never marked as read. The
     password can come from `DAILY_PRINTED_IMAP_PASSWORD` instead of the config.
+  - *Tasks (Todoist)*: today's and overdue tasks as a checklist with empty boxes to
+    tick on paper, with due times, priorities and project names. Needs a Todoist API
+    token (settings field or `DAILY_PRINTED_TODOIST_TOKEN`).
 - **Optional agent**: Anthropic (Claude) or any OpenAI-compatible server
   (Ollama, llama.cpp, OpenAI…). Without one, everything works in plain mode.
 - **Reproducible PDFs**: rendered with an embedded [Typst](https://typst.app)

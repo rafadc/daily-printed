@@ -1,0 +1,6 @@
+{"results": [
+  {"id": "6Jf8VQXxpwv56VQ7", "name": "Inbox", "color": "grey", "is_inbox_project": true},
+  {"id": "6Jf8VQXxpwv56VQ8", "name": "Home", "color": "green", "is_inbox_project": false},
+  {"id": "6Jf8VQXxpwv56VQ9", "name": "Personal", "color": "blue", "is_inbox_project": false},
+  {"id": "6Jf8VQXxpwv56VR1", "name": "Work", "color": "red", "is_inbox_project": false}
+], "next_cursor": null}
