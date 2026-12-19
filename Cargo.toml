@@ -15,6 +15,7 @@ exclude = ["/.github", "/docs"]
 anyhow = "1.0.105"
 async-trait = "0.1.92"
 axum = "0.8.9"
+base64 = "0.22"
 chrono = "0.4.46"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 futures = "0.3.34"
@@ -22,6 +23,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "r
 scraper = "0.29.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+subtle = "2.6"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "time", "process", "net", "fs", "signal"] }
 toml = "1.2.3"
 typst-as-lib = "0.18.0"
@@ -31,6 +33,7 @@ typst-pdf = "0.15"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
 strip = true
