@@ -12,6 +12,7 @@ pub mod hackernews;
 pub mod homeassistant;
 pub mod markets;
 pub mod onthisday;
+pub mod podcasts;
 pub mod puzzles;
 pub mod rss;
 pub mod tasks;
@@ -32,6 +33,7 @@ pub fn registry() -> Vec<Box<dyn Widget>> {
         Box::new(tasks::Tasks),
         Box::new(github::GitHub),
         Box::new(homeassistant::HomeAssistant),
+        Box::new(podcasts::Podcasts),
     ]
 }
 
