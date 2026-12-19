@@ -1,0 +1,5 @@
+{"results":[
+ {"idEvent":"1001","strTimestamp":"2026-12-18T19:45:00","strEvent":"Northbridge FC vs Riverside Rovers","strSport":"Soccer","strLeague":"Example League","strHomeTeam":"Northbridge FC","strAwayTeam":"Riverside Rovers","intHomeScore":"2","intAwayScore":"1","dateEvent":"2026-12-18","strTime":"19:45:00","strStatus":"FT","strPostponed":"no"},
+ {"idEvent":"1000","strTimestamp":"","strEvent":"Lakeside United vs Northbridge FC","strSport":"Soccer","strLeague":"Example League","strHomeTeam":"Lakeside United","strAwayTeam":"Northbridge FC","intHomeScore":"0","intAwayScore":"0","dateEvent":"2026-12-13","strTime":"15:00:00","strStatus":"FT","strPostponed":"no"},
+ {"idEvent":"999","strTimestamp":"2026-12-10T19:45:00","strLeague":"Example League","strStatus":"FT"}
+]}

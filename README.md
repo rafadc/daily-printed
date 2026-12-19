@@ -63,6 +63,11 @@ newspaper-style PDF and sends it to your CUPS printer.
   - *Home Assistant*: a snapshot of chosen entities (label, state and unit) and the
     battery sensors running low, from your Home Assistant REST API. Needs a long-lived
     access token (settings field or `DAILY_PRINTED_HA_TOKEN`).
+  - *Sports*: yesterday's results and today's fixtures (or each team's latest result
+    and next match) for the teams you follow, as a compact table, from
+    [TheSportsDB](https://www.thesportsdb.com). Teams are names or TheSportsDB ids.
+    Works with the free test key; set your own in the section settings or
+    `DAILY_PRINTED_SPORTSDB_KEY`.
 - **Optional agent**: Anthropic (Claude) or any OpenAI-compatible server
   (Ollama, llama.cpp, OpenAI…). Without one, everything works in plain mode.
 - **Reproducible PDFs**: rendered with an embedded [Typst](https://typst.app)
@@ -125,6 +130,7 @@ Commands:
 | `DAILY_PRINTED_PASSWORD_FILE` | | Read the password from this file (Docker secrets) |
 | `--dry-run` / `DAILY_PRINTED_DRY_RUN` | off | Show the `lp` command instead of printing |
 | `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | | Used when no key is set in the settings |
+| `DAILY_PRINTED_SPORTSDB_KEY` | free test key `123` | TheSportsDB key for the Sports widget, used when no key is set in its settings |
 
 ### Password
 

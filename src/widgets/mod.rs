@@ -15,6 +15,7 @@ pub mod onthisday;
 pub mod podcasts;
 pub mod puzzles;
 pub mod rss;
+pub mod sports;
 pub mod tasks;
 pub mod weather;
 
@@ -34,6 +35,7 @@ pub fn registry() -> Vec<Box<dyn Widget>> {
         Box::new(github::GitHub),
         Box::new(homeassistant::HomeAssistant),
         Box::new(podcasts::Podcasts),
+        Box::new(sports::Sports),
     ]
 }
 
