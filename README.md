@@ -37,6 +37,11 @@ newspaper-style PDF and sends it to your CUPS printer.
     LLM it prints an "In today's edition" list of each section's headline. Configs
     from before it was a widget that had "write a front-page editorial" on (with an
     LLM set up) get one at the top of page 1 automatically.
+  - *Agenda*: today's events (up to three days) from one or more iCalendar feeds
+    (Google Calendar's secret iCal address, Nextcloud, Fastmail, any `.ics` URL),
+    with recurring events, exceptions and time zones. The feed URLs are secrets: leave
+    the setting empty and set `DAILY_PRINTED_AGENDA_URLS` (space separated) instead
+    if you prefer to keep them out of `config.toml`.
 - **Optional agent**: Anthropic (Claude) or any OpenAI-compatible server
   (Ollama, llama.cpp, OpenAI…). Without one, everything works in plain mode.
 - **Reproducible PDFs**: rendered with an embedded [Typst](https://typst.app)
