@@ -1,0 +1,25 @@
+{
+  "place": { "name": "Example Square", "stopId": "xx-feed_example:1000", "tz": "Europe/Berlin" },
+  "stopTimes": [
+    { "place": { "name": "Example Square", "stopId": "xx-feed_example:1000:1", "scheduledDeparture": "2026-12-21T06:02:00Z", "departure": "2026-12-21T06:04:00Z", "pickupType": "NORMAL", "cancelled": false },
+      "mode": "BUS", "realTime": true, "headsign": "Harbour", "tripTo": { "name": "Harbour Terminal" },
+      "routeShortName": "12", "displayName": "12", "cancelled": false, "tripCancelled": false },
+    { "place": { "name": "Example Square", "stopId": "xx-feed_example:1000:2", "scheduledDeparture": "2026-12-21T06:05:00Z", "pickupType": "NORMAL", "cancelled": false },
+      "mode": "SUBURBAN", "realTime": false, "tripTo": { "name": "Northfield Station" },
+      "routeShortName": "S1", "displayName": "S1", "cancelled": false, "tripCancelled": false },
+    { "place": { "name": "Example Square", "stopId": "xx-feed_example:1000:1", "scheduledDeparture": "2026-12-21T06:10:00Z", "pickupType": "NOT_ALLOWED", "cancelled": false },
+      "mode": "BUS", "realTime": false, "headsign": "Example Square", "tripTo": { "name": "Example Square" },
+      "routeShortName": "12", "displayName": "12", "cancelled": false, "tripCancelled": false },
+    { "place": { "name": "Example Square", "stopId": "xx-feed_example:1000:3", "scheduledDeparture": "2026-12-21T06:15:00Z", "pickupType": "NORMAL", "cancelled": true },
+      "mode": "TRAM", "realTime": true, "headsign": "Old Town", "tripTo": { "name": "Old Town" },
+      "routeShortName": "T4", "displayName": "T4", "cancelled": true, "tripCancelled": true },
+    { "place": { "name": "Example Square", "stopId": "xx-feed_example:1000:2", "scheduledDeparture": "2026-12-21T06:20:00Z", "pickupType": "NORMAL", "cancelled": false },
+      "mode": "SUBURBAN", "realTime": false, "headsign": "Airport", "tripTo": { "name": "Airport" },
+      "routeShortName": "", "displayName": "S8", "cancelled": false, "tripCancelled": false },
+    { "place": { "name": "Example Square", "stopId": "xx-feed_example:1000:1", "scheduledDeparture": "2026-12-21T06:31:00Z", "pickupType": "NORMAL", "cancelled": false },
+      "mode": "BUS", "realTime": false, "headsign": "Harbour", "tripTo": { "name": "Harbour Terminal" },
+      "routeShortName": "12", "displayName": "12", "cancelled": false, "tripCancelled": false }
+  ],
+  "previousPageCursor": "x",
+  "nextPageCursor": "y"
+}

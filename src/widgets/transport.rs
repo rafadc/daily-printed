@@ -1,0 +1,353 @@
+use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use anyhow::{Context, Result, bail};
+use async_trait::async_trait;
+use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};
+use serde::Deserialize;
+use std::time::Duration;
+
+const API: &str = "https://api.transitous.org/api";
+const TIMEOUT: Duration = Duration::from_secs(20);
+/// Transitous' usage policy asks for a User-Agent naming the project and a way to reach it.
+const USER_AGENT: &str =
+    concat!("daily-printed/", env!("CARGO_PKG_VERSION"), " (", env!("CARGO_PKG_REPOSITORY"), ")");
+
+pub struct Transport;
+
+#[async_trait]
+impl Widget for Transport {
+    fn id(&self) -> &'static str {
+        "transport"
+    }
+    fn name(&self) -> &'static str {
+        "Public transport"
+    }
+    fn fields(&self) -> Vec<Field> {
+        vec![
+            Field::new("title", "Section title", FieldKind::Text, "Departures"),
+            Field::new("stops", "Stop names, separated by ; (searched on Transitous)", FieldKind::Text, ""),
+            Field::new("window", "Time window (HH:MM-HH:MM, local time)", FieldKind::Text, "07:00-09:00"),
+            Field::new("lines", "Only these lines, comma separated (empty = all)", FieldKind::Text, ""),
+            Field::new("max", "Max departures per stop", FieldKind::Number, 8),
+        ]
+    }
+
+    async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
+        let stops: Vec<&str> =
+            get_str(s, "stops").split(';').map(str::trim).filter(|n| !n.is_empty()).collect();
+        if stops.is_empty() {
+            bail!("set at least one stop name");
+        }
+        let (from, to) = parse_window(get_str(s, "window"))?;
+        let today = Local::now().date_naive();
+        let start =
+            Local.from_local_datetime(&today.and_time(from)).earliest().context("invalid start time")?;
+        let mut secs = (to - from).num_seconds();
+        if secs <= 0 {
+            secs += 24 * 3600; // window crosses midnight, e.g. 23:00-01:00
+        }
+        let filter = Filter::new(get_str(s, "lines"), get_int(s, "max").clamp(1, 30) as usize);
+
+        // ponytail: one stop at a time to stay gentle on a free community API.
+        let mut boards = vec![];
+        for name in stops {
+            boards.push(match board(ctx.http, name, start, secs, &filter).await {
+                Ok(b) => b,
+                Err(e) => Board { stop: name.to_string(), departures: vec![], error: Some(format!("{e:#}")) },
+            });
+        }
+        if boards.iter().all(|b| b.error.is_some()) {
+            bail!("{}", boards[0].error.as_deref().unwrap_or_default());
+        }
+        Ok(render(&boards, get_str(s, "window")))
+    }
+}
+
+async fn board(
+    http: &reqwest::Client,
+    name: &str,
+    start: DateTime<Local>,
+    secs: i64,
+    filter: &Filter,
+) -> Result<Board> {
+    let get = |path: &str| {
+        http.get(format!("{API}{path}")).header(reqwest::header::USER_AGENT, USER_AGENT).timeout(TIMEOUT)
+    };
+    let body = get("/v1/geocode")
+        .query(&[("text", name), ("type", "STOP")])
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let (id, stop) = parse_stop(&body).with_context(|| format!("stop {name:?} not found"))?;
+    let body = get("/v6/stoptimes")
+        .query(&[
+            ("stopId", id.as_str()),
+            ("time", &start.to_rfc3339()),
+            ("window", &secs.to_string()),
+            ("n", "1"),
+        ])
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
+    let end = start + chrono::Duration::seconds(secs);
+    let departures =
+        filter.apply(parse_departures(&body, &Local)?, start.with_timezone(&Utc), end.with_timezone(&Utc));
+    Ok(Board { stop, departures, error: None })
+}
+
+/// "07:00-09:00" → (07:00, 09:00).
+pub fn parse_window(s: &str) -> Result<(NaiveTime, NaiveTime)> {
+    let bad = || format!("time window {s:?} must look like 07:00-09:00");
+    let (a, b) = s.split_once('-').with_context(bad)?;
+    let t = |x: &str| NaiveTime::parse_from_str(x.trim(), "%H:%M").with_context(bad);
+    Ok((t(a)?, t(b)?))
+}
+
+/// First stop of a `/v1/geocode` response (see `tests/fixtures/transitous-geocode.json`): (id, name).
+pub fn parse_stop(json: &str) -> Option<(String, String)> {
+    #[derive(Deserialize)]
+    struct Match {
+        id: String,
+        name: String,
+    }
+    let list: Vec<Match> = serde_json::from_str(json).ok()?;
+    list.into_iter().next().map(|m| (m.id, m.name))
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Departure {
+    /// Planned departure, used for filtering.
+    pub at: DateTime<Utc>,
+    /// "HH:MM" in the display time zone.
+    pub time: String,
+    pub line: String,
+    pub destination: String,
+    pub cancelled: bool,
+}
+
+/// Parse a `/v6/stoptimes` response (see `tests/fixtures/transitous-stoptimes.json`). Trips that
+/// end here (no boarding) are dropped; times are shown in `tz`.
+pub fn parse_departures<Tz: TimeZone>(json: &str, tz: &Tz) -> Result<Vec<Departure>>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Res {
+        stop_times: Vec<StopTime>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StopTime {
+        place: Place,
+        headsign: Option<String>,
+        trip_to: Option<Named>,
+        display_name: Option<String>,
+        route_short_name: Option<String>,
+        #[serde(default)]
+        cancelled: bool,
+        #[serde(default)]
+        trip_cancelled: bool,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Place {
+        scheduled_departure: Option<String>,
+        pickup_type: Option<String>,
+        #[serde(default)]
+        cancelled: bool,
+    }
+    #[derive(Deserialize)]
+    struct Named {
+        name: String,
+    }
+    let res: Res = serde_json::from_str(json).context("unexpected Transitous response")?;
+    let nonempty = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
+    Ok(res
+        .stop_times
+        .into_iter()
+        .filter(|st| st.place.pickup_type.as_deref() != Some("NOT_ALLOWED"))
+        .filter_map(|st| {
+            let at = DateTime::parse_from_rfc3339(&st.place.scheduled_departure?).ok()?.with_timezone(&Utc);
+            Some(Departure {
+                at,
+                time: at.with_timezone(tz).format("%H:%M").to_string(),
+                line: nonempty(st.display_name)
+                    .or(nonempty(st.route_short_name))
+                    .unwrap_or_else(|| "?".into()),
+                destination: nonempty(st.headsign).or(st.trip_to.map(|t| t.name)).unwrap_or_default(),
+                cancelled: st.cancelled || st.trip_cancelled || st.place.cancelled,
+            })
+        })
+        .collect())
+}
+
+pub struct Filter {
+    lines: Vec<String>,
+    max: usize,
+}
+
+impl Filter {
+    pub fn new(lines: &str, max: usize) -> Self {
+        let lines = lines.split(',').map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect();
+        Self { lines, max }
+    }
+
+    /// Departures in [start, end), on the chosen lines, sorted, at most `max`.
+    pub fn apply(
+        &self,
+        mut deps: Vec<Departure>,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Vec<Departure> {
+        deps.retain(|d| {
+            d.at >= start
+                && d.at < end
+                && (self.lines.is_empty() || self.lines.contains(&d.line.to_lowercase()))
+        });
+        deps.sort_by_key(|d| d.at);
+        deps.truncate(self.max);
+        deps
+    }
+}
+
+pub struct Board {
+    pub stop: String,
+    pub departures: Vec<Departure>,
+    pub error: Option<String>,
+}
+
+fn render(boards: &[Board], window: &str) -> Output {
+    let mut digest = format!("Public transport departures {window}:");
+    let blocks: Vec<String> = boards
+        .iter()
+        .map(|b| {
+            let head = format!("#text(size: 11pt, weight: \"bold\", {})", text(&b.stop));
+            let body = if let Some(e) = &b.error {
+                digest.push_str(&format!("\n{}: could not load", b.stop));
+                format!("#text(size: 8pt, fill: muted, style: \"italic\", {})", text(&format!("Could not load: {e}")))
+            } else if b.departures.is_empty() {
+                digest.push_str(&format!("\n{}: no departures", b.stop));
+                format!("#text(size: 8pt, fill: muted, style: \"italic\", {})", text("No departures in this window."))
+            } else {
+                let rows: Vec<String> = b
+                    .departures
+                    .iter()
+                    .map(|d| {
+                        digest.push_str(&format!("\n{} {} {} → {}", b.stop, d.time, d.line, d.destination));
+                        let dest = if d.cancelled {
+                            format!("strike({}) + text(fill: muted, {})", text(&d.destination), text(" cancelled"))
+                        } else {
+                            text(&d.destination)
+                        };
+                        format!(
+                            "text(weight: \"bold\", {}), box(stroke: 0.6pt, inset: (x: 2pt, y: 1.5pt), text(size: 8pt, weight: \"bold\", {})), {{{dest}}}",
+                            text(&d.time),
+                            text(&d.line)
+                        )
+                    })
+                    .collect();
+                format!(
+                    "#table(columns: (auto, auto, 1fr), stroke: (x, y) => (bottom: 0.3pt + muted), \
+                     inset: (x: 3pt, y: 3pt), align: (left + horizon, center + horizon, left + horizon),\n{})",
+                    rows.join(",\n")
+                )
+            };
+            format!("[{head}\n#v(0.2em)\n{body}]")
+        })
+        .collect();
+    let typst = format!(
+        "#set text(size: 9pt)\n#grid(columns: {}, column-gutter: 1.2em, row-gutter: 0.8em,\n{})",
+        boards.len().clamp(1, 2),
+        blocks.join(",\n")
+    );
+    Output { typst, digest }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::FixedOffset;
+
+    const STOPTIMES: &str = include_str!("../../tests/fixtures/transitous-stoptimes.json");
+    const GEOCODE: &str = include_str!("../../tests/fixtures/transitous-geocode.json");
+
+    fn utc(s: &str) -> DateTime<Utc> {
+        s.parse().unwrap()
+    }
+
+    #[test]
+    fn parses_window() {
+        let t = |s| NaiveTime::parse_from_str(s, "%H:%M").unwrap();
+        assert_eq!(parse_window(" 07:00 - 09:30").unwrap(), (t("07:00"), t("09:30")));
+        assert!(parse_window("7am").is_err());
+        assert!(parse_window("07:00-25:00").is_err());
+    }
+
+    #[test]
+    fn parses_first_stop() {
+        assert_eq!(parse_stop(GEOCODE), Some(("xx-feed_example:1000".into(), "Example Square".into())));
+        assert_eq!(parse_stop("[]"), None);
+        assert_eq!(parse_stop("{\"error\": 1}"), None);
+    }
+
+    #[test]
+    fn parses_departures_in_local_time() {
+        let cet = FixedOffset::east_opt(3600).unwrap();
+        let d = parse_departures(STOPTIMES, &cet).unwrap();
+        // The trip ending at this stop is dropped.
+        assert_eq!(d.len(), 5);
+        assert_eq!(
+            d[0],
+            Departure {
+                at: utc("2026-12-21T06:02:00Z"),
+                time: "07:02".into(),
+                line: "12".into(),
+                destination: "Harbour".into(),
+                cancelled: false
+            }
+        );
+        // Missing headsign falls back to the trip's last stop; empty short name to display name.
+        assert_eq!(d[1].destination, "Northfield Station");
+        assert_eq!(d[3].line, "S8");
+        assert!(d[2].cancelled);
+        assert!(parse_departures("{\"oops\": true}", &cet).is_err());
+    }
+
+    #[test]
+    fn filters_lines_window_and_max() {
+        let cet = FixedOffset::east_opt(3600).unwrap();
+        let all = || parse_departures(STOPTIMES, &cet).unwrap();
+        let (start, end) = (utc("2026-12-21T06:00:00Z"), utc("2026-12-21T06:30:00Z"));
+        let lines = |v: Vec<Departure>| v.into_iter().map(|d| d.line).collect::<Vec<_>>();
+        assert_eq!(lines(Filter::new("", 10).apply(all(), start, end)), ["12", "S1", "T4", "S8"]);
+        assert_eq!(lines(Filter::new(" s1, s8 ", 10).apply(all(), start, end)), ["S1", "S8"]);
+        assert_eq!(lines(Filter::new("", 2).apply(all(), start, end)), ["12", "S1"]);
+    }
+
+    #[test]
+    fn renders_boards_and_failed_stops() {
+        let cet = FixedOffset::east_opt(3600).unwrap();
+        let boards = [
+            Board {
+                stop: "Example Square".into(),
+                departures: parse_departures(STOPTIMES, &cet).unwrap(),
+                error: None,
+            },
+            Board {
+                stop: "Nowhere #1".into(),
+                departures: vec![],
+                error: Some("stop \"Nowhere\" not found".into()),
+            },
+        ];
+        let out = render(&boards, "07:00-09:00");
+        assert!(out.typst.contains("grid(columns: 2"));
+        assert!(out.typst.contains("strike(\"Old Town\")"));
+        assert!(out.typst.contains("\"Nowhere #1\""), "names are escaped");
+        assert!(out.digest.contains("Example Square 07:02 12 → Harbour"), "{}", out.digest);
+        assert!(out.digest.contains("Nowhere #1: could not load"));
+    }
+}

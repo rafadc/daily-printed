@@ -1,0 +1,4 @@
+[
+  { "type": "STOP", "name": "Example Square", "id": "xx-feed_example:1000", "lat": 50.0, "lon": 8.0, "tz": "Europe/Berlin", "modes": ["BUS", "SUBURBAN", "TRAM"] },
+  { "type": "STOP", "name": "Example Square North", "id": "xx-feed_example:1001", "lat": 50.01, "lon": 8.0 }
+]
