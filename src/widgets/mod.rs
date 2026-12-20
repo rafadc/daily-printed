@@ -12,6 +12,7 @@ pub mod markets;
 pub mod onthisday;
 pub mod puzzles;
 pub mod rss;
+pub mod tasks;
 pub mod weather;
 
 /// Every widget, in the order the settings page offers them. Register new widgets here.
@@ -26,6 +27,7 @@ pub fn registry() -> Vec<Box<dyn Widget>> {
         Box::new(agenda::Agenda),
         Box::new(rss::Rss),
         Box::new(email::Email),
+        Box::new(tasks::Tasks),
     ]
 }
 
