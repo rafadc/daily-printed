@@ -47,7 +47,7 @@ pub fn find(id: &str) -> Option<Box<dyn Widget>> {
 
 #[async_trait]
 pub trait Widget: Send + Sync {
-    /// Stable id stored in config.toml.
+    /// Stable id stored in publication.toml.
     fn id(&self) -> &'static str;
     /// Human name for the settings page.
     fn name(&self) -> &'static str;
@@ -68,7 +68,7 @@ pub struct Ctx<'a> {
 pub struct Output {
     /// Typst markup for the section body. Wrap all external text with [`text`].
     pub typst: String,
-    /// Plain-text digest the editorial widget reads to sum up the edition.
+    /// Plain-text digest the editorial widget reads to sum up the issue.
     pub digest: String,
 }
 
@@ -118,7 +118,7 @@ fn one_of(opts: &[&str]) -> String {
     format!("must be one of: {}", opts.join(", "))
 }
 
-/// Check stored settings (config.toml can be edited by hand) before a widget runs.
+/// Check stored settings (publication.toml can be edited by hand) before a widget runs.
 pub fn check(fields: &[Field], settings: &toml::Table) -> Result<(), String> {
     for f in fields {
         let Some(v) = settings.get(f.key) else { continue };

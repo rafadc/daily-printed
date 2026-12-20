@@ -1,7 +1,7 @@
-//! Build today's edition (fetch every section, then the editorials, render) and print it.
+//! Build today's issue (fetch every section, then the editorials, render) and print it.
 
-use crate::config::{Config, Printer};
-use crate::render::{self, Edition, RenderedSection};
+use crate::config::{Printer, Publication};
+use crate::render::{self, Issue, RenderedSection};
 use crate::widgets::editorial::{self, Digest};
 use crate::widgets::{self, Ctx};
 use crate::{i18n, llm};
@@ -12,7 +12,7 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub async fn build(cfg: &Config) -> Result<Vec<u8>> {
+pub async fn build(cfg: &Publication) -> Result<Vec<u8>> {
     let http = reqwest::Client::builder()
         .user_agent(concat!("daily-printed/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))
@@ -48,23 +48,23 @@ pub async fn build(cfg: &Config) -> Result<Vec<u8>> {
         }
     }
 
-    let mut edition = Edition {
+    let mut issue = Issue {
         title: cfg.title.clone(),
         date: i18n::date(&cfg.language, chrono::Local::now().naive_local(), "%A, %-d %B %Y"),
         lang: cfg.language.clone(),
         color: cfg.printer.color,
         pages: pages.into_iter().map(|p| p.into_iter().flatten().map(|(s, _)| s).collect()).collect(),
     };
-    tokio::task::spawn_blocking(move || render::edition_pdf(&mut edition)).await?
+    tokio::task::spawn_blocking(move || render::issue_pdf(&mut issue)).await?
 }
 
-/// One section; `page` and `edition` are what an editorial on that page sums up. Failures (bad settings, errors, panics, timeouts) become a "could not load" note
-/// on the page instead of failing the edition.
+/// One section; `page` and `issue` are what an editorial on that page sums up. Failures (bad settings, errors, panics, timeouts) become a "could not load" note
+/// on the page instead of failing the issue.
 async fn section(
     s: &crate::config::Section,
     ctx: &Ctx<'_>,
     page: usize,
-    edition: &[Digest],
+    issue: &[Digest],
 ) -> (RenderedSection, Option<String>) {
     let Some(w) = widgets::find(&s.widget) else {
         let body = Err(format!("unknown widget {:?}", s.widget));
@@ -81,7 +81,7 @@ async fn section(
         return (RenderedSection { title, body: Err(e) }, None);
     }
     let fetch = if w.id() == editorial::ID {
-        editorial::write(&settings, ctx, page, edition).boxed()
+        editorial::write(&settings, ctx, page, issue).boxed()
     } else {
         w.fetch(&settings, ctx)
     };
@@ -108,13 +108,13 @@ pub fn lp_args(p: &Printer, file: &Path) -> Vec<String> {
     ]
 }
 
-/// Save the PDF next to the config and hand it to CUPS. With `dry_run`, only report the command.
-pub async fn print(p: &Printer, pdf: &[u8], data_dir: &Path, dry_run: bool) -> Result<String> {
+/// Save the PDF as the publication's `last-issue.pdf` (in `dir`) and hand it to CUPS. With `dry_run`, only report the command.
+pub async fn print(p: &Printer, pdf: &[u8], dir: &Path, dry_run: bool) -> Result<String> {
     if p.name.is_empty() {
         bail!("no printer configured");
     }
-    std::fs::create_dir_all(data_dir)?;
-    let file: PathBuf = data_dir.join("last-edition.pdf");
+    std::fs::create_dir_all(dir)?;
+    let file: PathBuf = dir.join("last-issue.pdf");
     std::fs::write(&file, pdf)?;
     let args = lp_args(p, &file);
     let cmd = format!("lp {}", args.join(" "));
@@ -151,9 +151,9 @@ mod tests {
     use super::*;
     use crate::config::Section;
 
-    /// The reported bug: an invalid widget setting must give an edition with a note, not nothing.
+    /// The reported bug: an invalid widget setting must give an issue with a note, not nothing.
     #[tokio::test]
-    async fn failing_widget_yields_edition_with_error_note() {
+    async fn failing_widget_yields_issue_with_error_note() {
         let http = reqwest::Client::new();
         let ctx = Ctx { http: &http, llm: None, lang: "en" };
         let mut s = Section { widget: "weather".into(), page: 1, settings: Default::default() };
@@ -164,14 +164,14 @@ mod tests {
 
         let broken_typst = RenderedSection { title: "Broken".into(), body: Ok("#nope(".into()) };
         let fine = RenderedSection { title: "Fine".into(), body: Ok("All good.".into()) };
-        let mut ed = Edition {
+        let mut ed = Issue {
             title: "Test".into(),
             date: "today".into(),
             lang: "en".into(),
             color: false,
             pages: vec![vec![bad_settings, broken_typst, fine]],
         };
-        let pdf = render::edition_pdf(&mut ed).unwrap();
+        let pdf = render::issue_pdf(&mut ed).unwrap();
         assert!(pdf.starts_with(b"%PDF"));
         let src = render::source(&ed);
         assert_eq!(src.matches("unavailable(\"").count(), 2, "{src}");

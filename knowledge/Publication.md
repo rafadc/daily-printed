@@ -18,10 +18,9 @@ A publication is one configured newspaper: its title, language, number of pages,
 
 ## In code
 
-Target naming, being applied by the follow-up rename PR:
-
-- `config::Publication` (`src/config.rs`), one file per publication: `<data dir>/publications/<slug>/publication.toml`, where the slug comes from the title. An instance can hold several publications.
+- `config::Publication` (`src/config.rs`). Each one lives in its own directory, `<data dir>/publications/<slug>/`, holding `publication.toml` and the PDF of its last issue (`config::dir`, `Publication::load`, `Publication::save`).
+- The slug comes from the title (`config::slug`) and changes on a rename from the list. `config::list`, `create`, `duplicate`, `rename` and `delete` manage the publications on disk.
 - Fields: `title`, `language`, `pages`, `sections` (`config::Section`: `widget`, `page`, `settings`), `printer` (`config::Printer`), `schedule` (`config::Schedule`), `llm` (`config::Llm`).
-- A legacy `<data dir>/config.toml` is migrated on startup into one publication.
-
-Until that PR lands, the code calls it `config::Config`, stored in `<data dir>/config.toml`, and only one publication per instance is supported.
+- `config::migrate_legacy` moves a pre-multi-publication `<data dir>/config.toml` into one publication on startup and keeps the old file as `config.toml.migrated`.
+- The web UI lists publications at `/` and shows one at `/p/<slug>`. The CLI takes the slug: `print [SLUG]`, `preview OUT [SLUG]`.
+- The scheduler (`src/main.rs`) prints each publication at its own time and on its own printer.

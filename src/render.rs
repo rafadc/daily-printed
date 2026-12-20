@@ -1,4 +1,4 @@
-//! Turns an edition into Typst source and compiles it to PDF with bundled fonts.
+//! Turns an issue into Typst source and compiles it to PDF with bundled fonts.
 
 use crate::i18n;
 use crate::widgets::text;
@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow};
 use typst_as_lib::TypstEngine;
 use typst_layout::PagedDocument;
 
-pub struct Edition {
+pub struct Issue {
     pub title: String,
     pub date: String,
     /// Publication language (BCP 47) for the fixed text and hyphenation.
@@ -30,9 +30,9 @@ const PREAMBLE: &str = r##"
     set text(size: 7.5pt, fill: muted)
     line(length: 100%, stroke: 0.4pt + muted)
     v(-0.4em)
-    grid(columns: (1fr, 1fr), align: (left, right), edition-title + " · " + edition-date, [#(t-page) #counter(page).display()])
+    grid(columns: (1fr, 1fr), align: (left, right), issue-title + " · " + issue-date, [#(t-page) #counter(page).display()])
   })
-#set text(font: "Libertinus Serif", size: 9.5pt, lang: edition-lang, hyphenate: true)
+#set text(font: "Libertinus Serif", size: 9.5pt, lang: issue-lang, hyphenate: true)
 #set par(justify: true, leading: 0.52em, spacing: 0.7em)
 
 #let kicker(body) = text(size: 7.5pt, weight: "bold", fill: accent, tracking: 0.06em, upper(body))
@@ -49,13 +49,13 @@ const PREAMBLE: &str = r##"
 
 #let masthead() = {
   align(center, {
-    text(size: 38pt, weight: "bold", tracking: -0.01em, edition-title)
+    text(size: 38pt, weight: "bold", tracking: -0.01em, issue-title)
     v(-0.9em)
     line(length: 100%, stroke: 0.8pt)
     v(-0.6em)
     grid(columns: (1fr, auto, 1fr), align: (left, center, right),
       text(size: 8pt, upper(t-printed)),
-      text(size: 9pt, style: "italic", edition-date),
+      text(size: 9pt, style: "italic", issue-date),
       text(size: 8pt, upper(t-issue)))
     v(-0.6em)
     line(length: 100%, stroke: 2pt + accent)
@@ -64,7 +64,7 @@ const PREAMBLE: &str = r##"
 
 #let running-head() = {
   grid(columns: (1fr, 1fr), align: (left, right),
-    text(size: 11pt, weight: "bold", edition-title), text(size: 8pt, style: "italic", edition-date))
+    text(size: 11pt, weight: "bold", issue-title), text(size: 8pt, style: "italic", issue-date))
   v(-0.6em)
   line(length: 100%, stroke: 1pt + accent)
 }
@@ -72,11 +72,11 @@ const PREAMBLE: &str = r##"
 #let unavailable(msg) = block(inset: 6pt, stroke: (left: 2pt + muted), text(fill: muted, style: "italic", t-could-not-load + ": " + msg))
 "##;
 
-pub fn source(ed: &Edition) -> String {
+pub fn source(ed: &Issue) -> String {
     let accent = if ed.color { r##"rgb("#9b1c1c")"## } else { "black" };
     let lang = &ed.lang;
     let mut src = format!(
-        "#let edition-title = {}\n#let edition-date = {}\n#let edition-lang = {}\n#let accent = {accent}\n\
+        "#let issue-title = {}\n#let issue-date = {}\n#let issue-lang = {}\n#let accent = {accent}\n\
          #let t-printed = {}\n#let t-issue = {}\n#let t-page = {}\n#let t-could-not-load = {}\n{PREAMBLE}\n",
         text(&ed.title),
         text(&ed.date),
@@ -103,16 +103,16 @@ pub fn source(ed: &Edition) -> String {
     src
 }
 
-/// Compile the edition. If that fails, compile each section on its own, turn the ones that break
+/// Compile the issue. If that fails, compile each section on its own, turn the ones that break
 /// into a "could not load" note, and try again, so one bad widget never blanks the paper.
 /// CPU-bound: call from `spawn_blocking` in async code.
-pub fn edition_pdf(ed: &mut Edition) -> Result<Vec<u8>> {
+pub fn issue_pdf(ed: &mut Issue) -> Result<Vec<u8>> {
     match pdf(source(ed)) {
         Ok(bytes) => return Ok(bytes),
-        Err(e) => eprintln!("edition did not render ({e:#}); checking sections one by one"),
+        Err(e) => eprintln!("issue did not render ({e:#}); checking sections one by one"),
     }
     for s in ed.pages.iter_mut().flatten().filter(|s| s.body.is_ok()) {
-        let alone = Edition {
+        let alone = Issue {
             title: String::new(),
             date: String::new(),
             lang: ed.lang.clone(),
@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn renders_pdf_offline_with_hostile_text() {
-        let ed = Edition {
+        let ed = Issue {
             title: "The #Daily \"Printed\"".into(),
             date: "Saturday, 19 December 2026".into(),
             lang: "en".into(),
@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn chrome_follows_the_language() {
-        let mut ed = Edition {
+        let mut ed = Issue {
             title: "El Diario".into(),
             date: "sábado, 19 de diciembre de 2026".into(),
             lang: "es".into(),

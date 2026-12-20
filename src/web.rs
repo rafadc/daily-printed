@@ -1,7 +1,8 @@
-//! Settings page: server-rendered HTML and plain forms; JavaScript only adds drag-and-drop.
+//! Web UI: the list of publications and each one's make-up page. Server-rendered HTML and plain
+//! forms; JavaScript only adds drag-and-drop.
 
-use crate::config::{Config, Section};
-use crate::edition;
+use crate::config::{self, Publication, Section};
+use crate::issue;
 use crate::widgets::{self, FieldKind};
 use anyhow::Result;
 use axum::Router;
@@ -18,7 +19,7 @@ use std::sync::Arc;
 struct AppState {
     data_dir: PathBuf,
     dry_run: bool,
-    /// Serializes config read-modify-write between concurrent form posts.
+    /// Serializes read-modify-write of publications between concurrent form posts.
     lock: tokio::sync::Mutex<()>,
 }
 
@@ -27,7 +28,7 @@ type St = State<Arc<AppState>>;
 pub async fn serve(bind: &str, data_dir: PathBuf, dry_run: bool, password: Option<String>) -> Result<()> {
     if password.is_none() {
         eprintln!(
-            "WARNING: the settings page is unprotected; anyone who can reach {bind} can change the config and print. \
+            "WARNING: the settings page is unprotected; anyone who can reach {bind} can change the publications and print. \
              Set DAILY_PRINTED_PASSWORD to require a password."
         );
     }
@@ -41,9 +42,14 @@ pub async fn serve(bind: &str, data_dir: PathBuf, dry_run: bool, password: Optio
 fn app(state: Arc<AppState>, password: Option<String>) -> Router {
     let router = Router::new()
         .route("/", get(index))
-        .route("/settings", post(save))
-        .route("/sections/add", post(add_section))
-        .route("/preview.pdf", get(preview))
+        .route("/publications/new", post(new_publication))
+        .route("/p/{slug}", get(makeup))
+        .route("/p/{slug}/settings", post(save))
+        .route("/p/{slug}/sections/add", post(add_section))
+        .route("/p/{slug}/preview.pdf", get(preview))
+        .route("/p/{slug}/rename", post(rename))
+        .route("/p/{slug}/duplicate", post(duplicate))
+        .route("/p/{slug}/delete", get(confirm_delete).post(delete))
         .route("/fonts/{file}", get(font))
         .with_state(state);
     match password {
@@ -90,25 +96,114 @@ fn err(e: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
+fn not_found() -> Response {
+    let html =
+        "<div class=plain><p class=err>No such publication.</p><p><a href=/>All publications</a></p></div>";
+    (StatusCode::NOT_FOUND, Html(page(html))).into_response()
+}
+
+/// The publication at `/p/{slug}` and its directory, or the error page to show instead.
+fn open(st: &AppState, slug: &str) -> Result<(PathBuf, Publication), Response> {
+    let dir = config::dir(&st.data_dir, slug).map_err(|_| not_found())?;
+    if !Publication::path(&dir).exists() {
+        return Err(not_found());
+    }
+    let p = Publication::load(&dir).map_err(|e| err(format!("{e:#}")))?;
+    Ok((dir, p))
+}
+
+fn back(to: &str, r: Result<String>, what: &str) -> Response {
+    let q = match r {
+        Ok(m) => format!("msg={}", urlencode(&m)),
+        Err(e) => format!("err={}", urlencode(&format!("{what} failed: {e:#}"))),
+    };
+    Redirect::to(&format!("{to}?{q}")).into_response()
+}
+
 async fn index(State(st): St, Query(q): Query<HashMap<String, String>>) -> Response {
-    match Config::load(&st.data_dir) {
-        Ok(cfg) => Html(page(&settings_html(
-            &cfg,
-            edition::printers().await,
-            Notice { msg: q.get("msg"), err: q.get("err"), ..Default::default() },
-            st.dry_run,
-        )))
-        .into_response(),
+    let notice = Notice { msg: q.get("msg"), err: q.get("err"), ..Default::default() };
+    match publications_html(&st.data_dir, notice) {
+        Ok(h) => Html(page(&h)).into_response(),
         Err(e) => err(format!("{e:#}")),
     }
 }
 
-async fn preview(State(st): St) -> Response {
-    let cfg = match Config::load(&st.data_dir) {
-        Ok(c) => c,
-        Err(e) => return err(format!("{e:#}")),
+async fn new_publication(State(st): St, Form(f): Form<HashMap<String, String>>) -> Response {
+    let _guard = st.lock.lock().await;
+    let title = f.get("title").map(|t| t.trim()).filter(|t| !t.is_empty());
+    let p = Publication { title: title.unwrap_or("The Daily Printed").into(), ..Default::default() };
+    match config::create(&st.data_dir, &p) {
+        Ok(slug) => Redirect::to(&format!("/p/{slug}?msg=Created")).into_response(),
+        Err(e) => back("/", Err(e), "Adding the publication"),
+    }
+}
+
+async fn rename(State(st): St, Path(slug): Path<String>, Form(f): Form<HashMap<String, String>>) -> Response {
+    let _guard = st.lock.lock().await;
+    if let Err(r) = open(&st, &slug) {
+        return r;
+    }
+    let title = f.get("title").map(String::as_str).unwrap_or_default();
+    back("/", config::rename(&st.data_dir, &slug, title).map(|s| format!("Renamed ({s})")), "Rename")
+}
+
+async fn duplicate(State(st): St, Path(slug): Path<String>) -> Response {
+    let _guard = st.lock.lock().await;
+    if let Err(r) = open(&st, &slug) {
+        return r;
+    }
+    back("/", config::duplicate(&st.data_dir, &slug).map(|s| format!("Duplicated as {s}")), "Duplicate")
+}
+
+/// Deleting asks first, on its own page, so it works without JavaScript.
+async fn confirm_delete(State(st): St, Path(slug): Path<String>) -> Response {
+    let (_, p) = match open(&st, &slug) {
+        Ok(x) => x,
+        Err(r) => return r,
     };
-    match edition::build(&cfg).await {
+    Html(page(&format!(
+        "<header><a class=back href=/>Publications</a></header><div class=plain>\
+         <h2>Delete \u{201c}{}\u{201d}?</h2><p class=where>Its make-up, settings and last issue are removed. \
+         This can't be undone.</p><form class=confirm method=post action=/p/{slug}/delete>\
+         <button class=\"btn danger\">Delete</button> <a class=btn href=/>Cancel</a></form></div>",
+        esc(&p.title)
+    )))
+    .into_response()
+}
+
+async fn delete(State(st): St, Path(slug): Path<String>) -> Response {
+    let _guard = st.lock.lock().await;
+    let (_, p) = match open(&st, &slug) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    back("/", config::delete(&st.data_dir, &slug).map(|()| format!("Deleted {}", p.title)), "Delete")
+}
+
+async fn makeup(
+    State(st): St,
+    Path(slug): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    match open(&st, &slug) {
+        Ok((_, cfg)) => Html(page(&settings_html(
+            &slug,
+            &cfg,
+            issue::printers().await,
+            Notice { msg: q.get("msg"), err: q.get("err"), ..Default::default() },
+            st.dry_run,
+        )))
+        .into_response(),
+        Err(r) => r,
+    }
+}
+
+async fn preview(State(st): St, Path(slug): Path<String>) -> Response {
+    let cfg = match open(&st, &slug) {
+        Ok((_, c)) => c,
+        Err(r) => return r,
+    };
+    match issue::build(&cfg).await {
         Ok(pdf) => (
             [
                 (header::CONTENT_TYPE, "application/pdf"),
@@ -117,74 +212,73 @@ async fn preview(State(st): St) -> Response {
             pdf,
         )
             .into_response(),
-        Err(e) => {
-            Redirect::to(&format!("/?err={}", urlencode(&format!("Preview failed: {e:#}")))).into_response()
-        }
+        Err(e) => Redirect::to(&format!("/p/{slug}?err={}", urlencode(&format!("Preview failed: {e:#}"))))
+            .into_response(),
     }
 }
 
-async fn add_section(State(st): St, Form(f): Form<HashMap<String, String>>) -> Response {
+async fn add_section(
+    State(st): St,
+    Path(slug): Path<String>,
+    Form(f): Form<HashMap<String, String>>,
+) -> Response {
     let _guard = st.lock.lock().await;
-    let mut cfg = match Config::load(&st.data_dir) {
-        Ok(c) => c,
-        Err(e) => return err(format!("{e:#}")),
+    let (dir, mut cfg) = match open(&st, &slug) {
+        Ok(x) => x,
+        Err(r) => return r,
     };
     let Some(w) = f.get("widget").and_then(|id| widgets::find(id)) else { return err("unknown widget") };
     let page = f.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
     let settings = w.fields().into_iter().map(|fl| (fl.key.to_string(), fl.default)).collect();
     cfg.sections.push(Section { widget: w.id().into(), page, settings });
-    match cfg.save(&st.data_dir) {
-        Ok(()) => Redirect::to(&format!("/?msg=Added+{}", w.id())).into_response(),
+    match cfg.save(&dir) {
+        Ok(()) => Redirect::to(&format!("/p/{slug}?msg=Added+{}", w.id())).into_response(),
         Err(e) => err(format!("{e:#}")),
     }
 }
 
 /// The main form. Its submit buttons carry `then=save|preview|print`.
-async fn save(State(st): St, Form(f): Form<Vec<(String, String)>>) -> Response {
+async fn save(State(st): St, Path(slug): Path<String>, Form(f): Form<Vec<(String, String)>>) -> Response {
     let f: HashMap<String, String> = f.into_iter().collect();
-    let cfg = {
+    let (dir, cfg) = {
         let _guard = st.lock.lock().await;
-        let old = match Config::load(&st.data_dir) {
-            Ok(c) => c,
-            Err(e) => return err(format!("{e:#}")),
+        let (dir, old) = match open(&st, &slug) {
+            Ok(x) => x,
+            Err(r) => return r,
         };
         let (cfg, errors) = from_form(&f, &old);
         if !errors.is_empty() {
-            // Re-show the stored config: field names are indices into it, and nothing was saved.
+            // Re-show the stored publication: field names are indices into it, and nothing was saved.
             let err = "Not saved: fix the fields marked below.".to_string();
             let notice = Notice { err: Some(&err), fields: errors, ..Default::default() };
-            let html = settings_html(&old, edition::printers().await, notice, st.dry_run);
+            let html = settings_html(&slug, &old, issue::printers().await, notice, st.dry_run);
             return (StatusCode::UNPROCESSABLE_ENTITY, Html(page(&html))).into_response();
         }
-        if let Err(e) = cfg.save(&st.data_dir) {
+        if let Err(e) = cfg.save(&dir) {
             return err(format!("{e:#}"));
         }
-        cfg
+        (dir, cfg)
     };
     match f.get("then").map(String::as_str) {
-        Some("preview") => Redirect::to("/preview.pdf").into_response(),
+        Some("preview") => Redirect::to(&format!("/p/{slug}/preview.pdf")).into_response(),
         Some("print") => {
-            let msg = match edition::build(&cfg).await {
-                Ok(pdf) => edition::print(&cfg.printer, &pdf, &st.data_dir, st.dry_run).await,
+            let msg = match issue::build(&cfg).await {
+                Ok(pdf) => issue::print(&cfg.printer, &pdf, &dir, st.dry_run).await,
                 Err(e) => Err(e),
             };
-            let to = match msg {
-                Ok(m) => format!("/?msg={}", urlencode(&m)),
-                Err(e) => format!("/?err={}", urlencode(&format!("Print failed: {e:#}"))),
-            };
-            Redirect::to(&to).into_response()
+            back(&format!("/p/{slug}"), msg, "Print")
         }
-        _ => Redirect::to("/?msg=Saved").into_response(),
+        _ => Redirect::to(&format!("/p/{slug}?msg=Saved")).into_response(),
     }
 }
 
 /// The submitted config plus validation errors keyed by form field name. If there are any
 /// errors the config must not be saved.
-fn from_form(f: &HashMap<String, String>, old: &Config) -> (Config, HashMap<String, String>) {
+fn from_form(f: &HashMap<String, String>, old: &Publication) -> (Publication, HashMap<String, String>) {
     let mut errors = HashMap::new();
     let s = |k: &str| f.get(k).map(|v| v.trim().to_string()).unwrap_or_default();
     let on = |k: &str| f.contains_key(k);
-    let mut cfg = Config {
+    let mut cfg = Publication {
         title: s("title"),
         language: match s("language") {
             l if crate::i18n::LANGUAGES.iter().any(|x| x.code == l) => l,
@@ -272,6 +366,70 @@ struct Notice<'a> {
     fields: HashMap<String, String>,
 }
 
+/// The first screen: every publication with its schedule, printer, language and last issue,
+/// and the forms to add, rename, duplicate and delete them.
+fn publications_html(data_dir: &std::path::Path, notice: Notice) -> Result<String> {
+    let mut h = String::from(
+        "<header><h1>Daily Printed</h1><span class=sub>your publications</span><span class=sp></span></header>",
+    );
+    if let Some(m) = notice.err {
+        let _ = write!(h, "<p class=\"note errbox\" role=alert>{}</p>", esc(m));
+    }
+    if let Some(m) = notice.msg {
+        let _ = write!(h, "<p class=\"note msg\">{}</p>", esc(m));
+    }
+    h.push_str("<div class=plain>");
+    let slugs = config::list(data_dir)?;
+    if slugs.is_empty() {
+        h.push_str("<p class=where>No publications yet. Name your first one below.</p>");
+    } else {
+        h.push_str(
+            "<table class=pubs><thead><tr><th>Publication</th><th>Schedule</th><th>Printer</th>\
+             <th>Language</th><th>Last issue</th><th></th></tr></thead><tbody>",
+        );
+    }
+    for slug in &slugs {
+        let dir = config::dir(data_dir, slug)?;
+        let last = std::fs::metadata(dir.join("last-issue.pdf"))
+            .and_then(|m| m.modified())
+            .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|_| "never".into());
+        let (title, cells) = match Publication::load(&dir) {
+            Ok(p) => (
+                p.title.clone(),
+                format!(
+                    "<td>{}</td><td>{}</td><td>{}</td><td>{last}</td>",
+                    esc(&if p.schedule.enabled {
+                        format!("Every day at {}", p.schedule.time)
+                    } else {
+                        "Off".into()
+                    }),
+                    esc(or(&p.printer.name, "no printer set")),
+                    crate::i18n::language(&p.language).name,
+                ),
+            ),
+            Err(e) => (slug.clone(), format!("<td colspan=4 class=err>{}</td>", esc(&format!("{e:#}")))),
+        };
+        let _ = write!(
+            h,
+            "<tr><td><a class=t href=/p/{slug}>{t}</a><small class=mono>{slug}</small></td>{cells}<td><div class=rowacts>\
+             <details><summary>Rename</summary><form method=post action=/p/{slug}/rename>\
+             <input name=title value=\"{t}\" aria-label=\"New name\" required><button class=btn>Rename</button></form></details>\
+             <form method=post action=/p/{slug}/duplicate><button class=lnk>Duplicate</button></form>\
+             <a class=del href=/p/{slug}/delete>Delete</a></div></td></tr>",
+            t = esc(&title),
+        );
+    }
+    if !slugs.is_empty() {
+        h.push_str("</tbody></table>");
+    }
+    h.push_str(
+        "<form class=new method=post action=/publications/new><label class=f>New publication \
+         <input name=title placeholder=\"The Daily Printed\"></label><button class=\"btn k\">Add publication</button></form></div>",
+    );
+    Ok(h)
+}
+
 fn checked(b: bool) -> &'static str {
     if b { " checked" } else { "" }
 }
@@ -284,13 +442,19 @@ fn selected(b: bool) -> &'static str {
 /// block per section, and a side panel (a bottom sheet on phones) with the editor of the block or
 /// setting picked. Every editor lives in the one `main` form and is shown with CSS `:target`, so
 /// the page works without JavaScript; the small script only adds drag-and-drop.
-fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dry_run: bool) -> String {
+fn settings_html(
+    slug: &str,
+    cfg: &Publication,
+    printers: Result<Vec<String>>,
+    notice: Notice,
+    dry_run: bool,
+) -> String {
     let pages = cfg.pages.max(1);
     let mut h = String::new();
     // Save comes first in the DOM so Enter in any field saves; CSS shows Preview on its left.
     let _ = write!(
         h,
-        "<header><h1>{}</h1><span class=sub>make-up for the next edition, {pages} page{}</span><span class=sp></span>\
+        "<header><a class=back href=/>Publications</a><h1>{}</h1><span class=sub>make-up for the next issue, {pages} page{}</span><span class=sp></span>\
          <button class=\"btn k\" form=main name=then value=save>Save</button>\
          <button class=\"btn pv\" form=main name=then value=preview formtarget=_blank>Preview PDF</button></header>",
         esc(&cfg.title),
@@ -306,7 +470,10 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
         h.push_str("<p class=note>Dry-run mode: printing only shows the <code>lp</code> command.</p>");
     }
 
-    h.push_str("<form id=main method=post action=/settings><main><section class=desk><nav class=tabs>");
+    let _ = write!(
+        h,
+        "<form id=main method=post action=/p/{slug}/settings><main><section class=desk><nav class=tabs>"
+    );
     for p in 1..=pages {
         let _ = write!(h, "<a href=#p{p}>{}{p}</a>", if p == 1 { "Page " } else { "" });
     }
@@ -477,7 +644,7 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
         "paper",
         "Settings",
         "Newspaper",
-        "The masthead, the language of the printed edition and its size.",
+        "The masthead, the language of the printed issue and its size.",
         false,
     );
     let languages: String = crate::i18n::LANGUAGES
@@ -570,7 +737,7 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
     );
     h.push_str("</aside></main></form>");
     for p in 1..=pages {
-        let _ = write!(h, "<form id=add{p} method=post action=/sections/add></form>");
+        let _ = write!(h, "<form id=add{p} method=post action=/p/{slug}/sections/add></form>");
     }
     // Outline the block whose editor is open.
     let sel = (0..cfg.sections.len())
@@ -589,7 +756,7 @@ fn or<'a>(s: &'a str, default: &'a str) -> &'a str {
 }
 
 /// Index of a `cfg.layout()` entry in `cfg.sections`; form field names are built from it.
-fn index_of(cfg: &Config, sec: &Section) -> usize {
+fn index_of(cfg: &Publication, sec: &Section) -> usize {
     cfg.sections.iter().position(|s| std::ptr::eq(s, sec)).unwrap_or_default()
 }
 
@@ -701,7 +868,7 @@ async fn font(Path(file): Path<String>) -> Response {
 fn page(body: &str) -> String {
     format!(
         r#"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<title>Daily Printed · Settings</title>
+<title>Daily Printed</title>
 <style>{STYLE}</style>
 {body}</html>"#
     )
@@ -769,7 +936,26 @@ aside:has(.ed:target) .ed:not(:target),aside:has(.open) .intro{display:none}
 .pos input:focus-visible+span{outline:2px solid var(--blue);outline-offset:2px}
 .rm{color:var(--red);font-family:var(--mono);font-size:12px;margin-top:26px;display:block;background:none;border:0;cursor:pointer;text-decoration:underline}
 .tabs{display:none}
-.plain{padding:40px}
+.plain{padding:26px 40px}
+.plain h2{font-size:28px;margin-bottom:6px}
+.plain .where{font-style:italic;color:var(--grey);margin-bottom:20px}
+.confirm{display:flex;gap:10px}
+.back{font-family:var(--mono);font-size:12px;align-self:center}
+.btn.danger{background:var(--red);border-color:var(--red);color:#fff}
+a.btn{text-decoration:none;display:inline-block}
+.pubs{border-collapse:collapse;width:100%;margin-bottom:34px}
+.pubs th{font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--blue);font-weight:400;text-align:left;padding:0 14px 8px 0;border-bottom:1px solid var(--blue)}
+.pubs td{padding:13px 14px 13px 0;border-bottom:1px solid var(--blue2);vertical-align:baseline}
+.pubs .t{font-weight:700;font-size:19px;text-decoration:none}
+.pubs small{display:block;margin-top:2px}
+.rowacts{display:flex;gap:16px;align-items:baseline;justify-content:flex-end;flex-wrap:wrap}
+.rowacts summary,.lnk,.del{font-family:var(--mono);font-size:12px;cursor:pointer;text-decoration:underline;background:none;border:0;color:inherit}
+.rowacts details[open]{flex-basis:100%;order:1}
+.rowacts details form{display:flex;gap:8px;margin-top:8px}
+.rowacts details input{font:inherit;padding:6px 8px;border:1px solid var(--ink);flex:1}
+.del{color:var(--red)}
+.new{display:flex;gap:12px;align-items:end;max-width:560px}
+.new .f{flex:1;margin:0}
 @media (max-width:600px){
  header{padding:14px 16px 10px;gap:10px;align-items:center}
  header h1{font-size:22px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -786,6 +972,12 @@ aside:has(.ed:target) .ed:not(:target),aside:has(.open) .intro{display:none}
  .mast{font-size:22px}
  .blk{font-size:15px;padding:8px;min-height:72px}.blk small{font-size:13px}
  .press .row{grid-template-columns:90px 1fr auto;gap:10px}
+ .plain{padding:16px}
+ .pubs thead{display:none}
+ .pubs tr{display:block;border-bottom:1px solid var(--blue2);padding:10px 0}
+ .pubs td{display:block;border:0;padding:2px 0}
+ .rowacts{justify-content:flex-start;margin-top:6px}
+ .new{display:block}.new .f{margin-bottom:10px}
  aside{display:none;position:fixed;left:0;right:0;bottom:0;top:auto;max-height:60vh;overflow:auto;background:#fff;border-top:2.5px solid var(--red);padding:16px 16px 22px;z-index:2}
  aside:has(.ed:target),aside:has(.open){display:block}
  aside .intro{display:none}
@@ -819,7 +1011,7 @@ mod tests {
 
     #[test]
     fn form_updates_sections_order_page_and_delete() {
-        let old = Config {
+        let old = Publication {
             pages: 2,
             sections: vec![
                 Section { widget: "hackernews".into(), page: 1, settings: Default::default() },
@@ -862,12 +1054,12 @@ mod tests {
     fn language_is_a_select_and_old_widget_keys_are_dropped_on_save() {
         let mut settings = toml::Table::new();
         settings.insert("language".into(), "es".into()); // puzzles used to have its own
-        let old = Config {
+        let old = Publication {
             language: "es".into(),
             sections: vec![Section { widget: "puzzles".into(), page: 1, settings }],
             ..Default::default()
         };
-        let html = settings_html(&old, Ok(vec![]), Notice::default(), false);
+        let html = settings_html("x", &old, Ok(vec![]), Notice::default(), false);
         assert!(html.contains("<select name=language><option value=en>English</option><option value=es selected>Spanish</option>"), "{html}");
         let form = |lang: &str| -> HashMap<String, String> {
             [("title", "X"), ("language", lang), ("s0_page", "1")]
@@ -884,11 +1076,11 @@ mod tests {
 
     #[test]
     fn blank_api_key_keeps_stored_one() {
-        let mut old = Config::default();
+        let mut old = Publication::default();
         old.llm.api_key = "sk-secret".into();
         let (cfg, _) = from_form(&HashMap::new(), &old);
         assert_eq!(cfg.llm.api_key, "sk-secret");
-        let html = settings_html(&old, Ok(vec![]), Notice::default(), false);
+        let html = settings_html("x", &old, Ok(vec![]), Notice::default(), false);
         assert!(!html.contains("sk-secret"));
     }
 
@@ -905,7 +1097,7 @@ mod tests {
         assert_eq!(secret_from_form(&form(&[("t", "new")]), "t", "old"), "new");
         assert_eq!(secret_from_form(&form(&[("t", ""), ("t_clear", "on")]), "t", "old"), "");
         // The LLM key goes through the same helpers.
-        let mut old = Config::default();
+        let mut old = Publication::default();
         old.llm.api_key = "sk-secret".into();
         let (cfg, _) = from_form(&form(&[("llm_api_key_clear", "on")]), &old);
         assert_eq!(cfg.llm.api_key, "");
@@ -914,16 +1106,16 @@ mod tests {
     #[tokio::test]
     async fn invalid_widget_setting_is_rejected_with_inline_error_and_not_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let old = Config {
+        let old = Publication {
             sections: vec![Section { widget: "weather".into(), page: 1, settings: Default::default() }],
             ..Default::default()
         };
-        old.save(dir.path()).unwrap();
+        let slug = config::create(dir.path(), &old).unwrap();
         let st = Arc::new(AppState { data_dir: dir.path().into(), dry_run: true, lock: Default::default() });
         let form = [("title", "X"), ("s0_page", "1"), ("s0_f_units", "kelvin"), ("then", "save")]
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .to_vec();
-        let res = save(State(st), Form(form)).await;
+        let res = save(State(st), Path(slug.clone()), Form(form)).await;
         assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
@@ -932,13 +1124,13 @@ mod tests {
         // The block is marked and its editor is open without a click (no URL fragment after a post).
         assert!(html.contains("<a class=\"blk err\" href=#s0"), "{html}");
         assert!(html.contains("<div class=\"ed open\" id=s0>"), "{html}");
-        assert_eq!(Config::load(dir.path()).unwrap(), old);
+        assert_eq!(Publication::load(&config::dir(dir.path(), &slug).unwrap()).unwrap(), old);
     }
 
     async fn status(password: Option<&str>, auth: Option<&str>) -> StatusCode {
         use tower::ServiceExt;
         let dir = tempfile::tempdir().unwrap();
-        Config::default().save(dir.path()).unwrap();
+        config::create(dir.path(), &Publication::default()).unwrap();
         let st = Arc::new(AppState { data_dir: dir.path().into(), dry_run: true, lock: Default::default() });
         let mut req = axum::http::Request::get("/");
         if let Some(a) = auth {
@@ -968,7 +1160,7 @@ mod tests {
 
     #[test]
     fn make_up_draws_pages_blocks_and_editors() {
-        let mut cfg = Config {
+        let mut cfg = Publication {
             title: "The Springfield Times".into(),
             pages: 2,
             sections: vec![
@@ -979,7 +1171,7 @@ mod tests {
             ..Default::default()
         };
         cfg.printer.duplex = true;
-        let html = settings_html(&cfg, Ok(vec![]), Notice::default(), false);
+        let html = settings_html("x", &cfg, Ok(vec![]), Notice::default(), false);
         // One drawn sheet per page; with duplex, page 2 is the back of page 1.
         assert!(html.contains("<div class=pg id=p1>") && html.contains("<div class=pg id=p2>"));
         assert!(html.contains("<span>front</span>") && html.contains("<span>back of 1</span>"));
@@ -992,7 +1184,10 @@ mod tests {
         // Stored config the page can't edit is flagged on its block.
         assert!(html.contains("<a class=\"blk err\" href=#s2 data-s=2>nope<small>unknown widget"), "{html}");
         // Each page's "+ add here" opens an add form for that page.
-        assert!(html.contains("href=#add2>+ add here") && html.contains("<form id=add2 method=post"));
+        assert!(html.contains("href=#add2>+ add here"));
+        assert!(html.contains("<form id=add2 method=post action=/p/x/sections/add>"));
+        assert!(html.contains("<form id=main method=post action=/p/x/settings>"));
+        assert!(html.contains("<a class=back href=/"));
         assert!(html.contains("<input type=hidden name=page value=2 form=add2>"));
         // Global settings and the preview stay reachable.
         for id in ["paper", "printer", "schedule", "agent"] {
@@ -1002,8 +1197,71 @@ mod tests {
         assert!(html.contains("name=then value=preview") && html.contains("name=then value=print"));
         assert!(!html.contains("fonts.googleapis"));
         cfg.printer.duplex = false;
-        let one_side = settings_html(&cfg, Ok(vec![]), Notice::default(), false);
+        let one_side = settings_html("x", &cfg, Ok(vec![]), Notice::default(), false);
         assert!(!one_side.contains("back of 1") && !one_side.contains("<span>front</span>"));
+    }
+
+    /// Add, list, open, rename, duplicate and delete publications through the router.
+    #[tokio::test]
+    async fn publications_list_add_rename_duplicate_delete() {
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let st = Arc::new(AppState { data_dir: dir.path().into(), dry_run: true, lock: Default::default() });
+        let call = |method: &str, path: &str, form: &str| {
+            let req = axum::http::Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(form.to_string()))
+                .unwrap();
+            app(st.clone(), None).oneshot(req)
+        };
+        let body = |res: Response| async {
+            String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec())
+                .unwrap()
+        };
+        let location = |res: &Response| res.headers()[header::LOCATION].to_str().unwrap().to_string();
+
+        let html = body(call("GET", "/", "").await.unwrap()).await;
+        assert!(html.contains("No publications yet") && html.contains("action=/publications/new"), "{html}");
+
+        let res = call("POST", "/publications/new", "title=The+Springfield+Times").await.unwrap();
+        assert_eq!(location(&res), "/p/the-springfield-times?msg=Created");
+        let res = call("GET", "/p/the-springfield-times", "").await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(body(res).await.contains("<div class=mast>The Springfield Times</div>"));
+
+        let html = body(call("GET", "/", "").await.unwrap()).await;
+        assert!(
+            html.contains("<a class=t href=/p/the-springfield-times>The Springfield Times</a>"),
+            "{html}"
+        );
+        assert!(html.contains("<td>Off</td><td>no printer set</td><td>English</td><td>never</td>"), "{html}");
+
+        let res = call("POST", "/p/the-springfield-times/duplicate", "").await.unwrap();
+        assert_eq!(location(&res), "/?msg=Duplicated%20as%20the-springfield-times-copy");
+        let res =
+            call("POST", "/p/the-springfield-times-copy/rename", "title=Shelbyville+Daily").await.unwrap();
+        assert!(location(&res).starts_with("/?msg=Renamed"));
+        assert_eq!(config::list(dir.path()).unwrap(), ["shelbyville-daily", "the-springfield-times"]);
+        let renamed = Publication::load(&config::dir(dir.path(), "shelbyville-daily").unwrap()).unwrap();
+        assert_eq!(renamed.title, "Shelbyville Daily");
+
+        // Delete asks first; the confirmation is a plain form.
+        let html = body(call("GET", "/p/shelbyville-daily/delete", "").await.unwrap()).await;
+        assert!(
+            html.contains("<form class=confirm method=post action=/p/shelbyville-daily/delete>"),
+            "{html}"
+        );
+        assert_eq!(config::list(dir.path()).unwrap().len(), 2);
+        let res = call("POST", "/p/shelbyville-daily/delete", "").await.unwrap();
+        assert_eq!(location(&res), "/?msg=Deleted%20Shelbyville%20Daily");
+        assert_eq!(config::list(dir.path()).unwrap(), ["the-springfield-times"]);
+
+        for path in ["/p/shelbyville-daily", "/p/Not_A_Slug", "/p/..", "/p/nope/preview.pdf"] {
+            assert_eq!(call("GET", path, "").await.unwrap().status(), StatusCode::NOT_FOUND, "{path}");
+        }
+        assert_eq!(call("POST", "/p/nope/delete", "").await.unwrap().status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

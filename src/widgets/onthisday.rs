@@ -95,7 +95,7 @@ pub struct Day {
 }
 
 /// Editor-selected events first, then the rest, oldest first. People are sampled across the
-/// list (it is sorted by year) so one edition mixes eras instead of only recent celebrities.
+/// list (it is sorted by year) so one issue mixes eras instead of only recent celebrities.
 pub fn select(feed: Feed, events: usize, births: bool, deaths: bool) -> Day {
     let ok = |e: &Entry| e.year.is_some() && !e.text.trim().is_empty();
     let mut ev: Vec<Entry> = vec![];
@@ -161,7 +161,7 @@ const QUOTES: &[(&str, &str)] = &[
     ("A merry heart doeth good like a medicine.", "Proverbs 17:22"),
 ];
 
-/// Spanish public-domain quotes, for a Spanish edition.
+/// Spanish public-domain quotes, for a Spanish issue.
 const QUOTES_ES: &[(&str, &str)] = &[
     ("El que lee mucho y anda mucho, ve mucho y sabe mucho.", "Miguel de Cervantes"),
     ("La pluma es la lengua del alma.", "Miguel de Cervantes"),
@@ -304,7 +304,7 @@ mod tests {
     }
 
     #[test]
-    fn spanish_edition_reads_spanish_wikipedia_and_labels() {
+    fn spanish_issue_reads_spanish_wikipedia_and_labels() {
         let day = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
         assert_eq!(feed_url("es", day), "https://es.wikipedia.org/api/rest_v1/feed/onthisday/all/12/09");
         assert_eq!(feed_url("en", day), "https://en.wikipedia.org/api/rest_v1/feed/onthisday/all/12/09");
@@ -320,7 +320,7 @@ mod tests {
     fn snippet_compiles() {
         let out =
             render(&select(parse(FIXTURE).unwrap(), 5, true, true), Some(quote(NaiveDate::MIN, "en")), "en");
-        let mut ed = crate::render::Edition {
+        let mut ed = crate::render::Issue {
             title: "Test".into(),
             date: "today".into(),
             lang: "en".into(),
@@ -330,7 +330,7 @@ mod tests {
                 body: Ok(out.typst),
             }]],
         };
-        assert!(crate::render::edition_pdf(&mut ed).unwrap().starts_with(b"%PDF"));
+        assert!(crate::render::issue_pdf(&mut ed).unwrap().starts_with(b"%PDF"));
         let src = crate::render::source(&ed);
         assert!(!src.contains("unavailable(\""), "{src}");
     }
