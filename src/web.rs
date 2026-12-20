@@ -1,11 +1,11 @@
-//! Settings page: server-rendered HTML, plain forms, no JavaScript.
+//! Settings page: server-rendered HTML and plain forms; JavaScript only adds drag-and-drop.
 
 use crate::config::{Config, Section};
 use crate::edition;
 use crate::widgets::{self, FieldKind};
 use anyhow::Result;
 use axum::Router;
-use axum::extract::{Form, Query, Request, State};
+use axum::extract::{Form, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -44,6 +44,7 @@ fn app(state: Arc<AppState>, password: Option<String>) -> Router {
         .route("/settings", post(save))
         .route("/sections/add", post(add_section))
         .route("/preview.pdf", get(preview))
+        .route("/fonts/{file}", get(font))
         .with_state(state);
     match password {
         Some(pw) => router.layer(middleware::from_fn_with_state(Arc::new(pw), require_password)),
@@ -81,7 +82,10 @@ fn password_matches(headers: &HeaderMap, pw: &str) -> bool {
 fn err(e: impl std::fmt::Display) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Html(page(&format!("<p class=err>{}</p><p><a href=/>Back</a></p>", esc(&e.to_string())))),
+        Html(page(&format!(
+            "<div class=plain><p class=err>{}</p><p><a href=/>Back</a></p></div>",
+            esc(&e.to_string())
+        ))),
     )
         .into_response()
 }
@@ -246,8 +250,8 @@ fn secret_from_form(f: &HashMap<String, String>, name: &str, stored: &str) -> St
 fn secret_input(label: &str, name: &str, stored: bool, empty_hint: &str, error: &str) -> String {
     let hint = if stored { "stored (leave blank to keep)" } else { empty_hint };
     format!(
-        "<label>{label} <input type=password name={name} autocomplete=off placeholder=\"{}\">{error}</label>\
-         <label><input type=checkbox name={name}_clear> Forget stored value</label>",
+        "<label class=f>{label} <input type=password name={name} autocomplete=off placeholder=\"{}\">{error}</label>\
+         <label class=\"f inline\"><input type=checkbox name={name}_clear> Forget stored value</label>",
         esc(hint)
     )
 }
@@ -261,122 +265,236 @@ struct Notice<'a> {
     fields: HashMap<String, String>,
 }
 
+fn checked(b: bool) -> &'static str {
+    if b { " checked" } else { "" }
+}
+
+fn selected(b: bool) -> &'static str {
+    if b { " selected" } else { "" }
+}
+
+/// The settings page, laid out like the newspaper's make-up table: one drawn sheet per page with a
+/// block per section, and a side panel (a bottom sheet on phones) with the editor of the block or
+/// setting picked. Every editor lives in the one `main` form and is shown with CSS `:target`, so
+/// the page works without JavaScript; the small script only adds drag-and-drop.
 fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dry_run: bool) -> String {
+    let pages = cfg.pages.max(1);
     let mut h = String::new();
+    // Save comes first in the DOM so Enter in any field saves; CSS shows Preview on its left.
+    let _ = write!(
+        h,
+        "<header><h1>{}</h1><span class=sub>make-up for the next edition, {pages} page{}</span><span class=sp></span>\
+         <button class=\"btn k\" form=main name=then value=save>Save</button>\
+         <button class=\"btn pv\" form=main name=then value=preview formtarget=_blank>Preview PDF</button></header>",
+        esc(&cfg.title),
+        if pages == 1 { "" } else { "s" }
+    );
     if let Some(m) = notice.err {
-        let _ = write!(h, "<p class=errbox role=alert>{}</p>", esc(m));
+        let _ = write!(h, "<p class=\"note errbox\" role=alert>{}</p>", esc(m));
     }
     if let Some(m) = notice.msg {
-        let _ = write!(h, "<p class=msg>{}</p>", esc(m));
+        let _ = write!(h, "<p class=\"note msg\">{}</p>", esc(m));
     }
     if dry_run {
         h.push_str("<p class=note>Dry-run mode: printing only shows the <code>lp</code> command.</p>");
     }
-    let checked = |b: bool| if b { " checked" } else { "" };
-    let selected = |b: bool| if b { " selected" } else { "" };
-    let page_options = |current: u32| {
-        (1..=cfg.pages.max(1))
-            .map(|p| {
-                format!(
-                    "<option value={p}{}>Page {p}</option>",
-                    selected(p == current.clamp(1, cfg.pages.max(1)))
-                )
-            })
-            .collect::<String>()
-    };
 
-    h.push_str("<form method=post action=/settings>");
-    let _ = write!(
-        h,
-        "<fieldset><legend>Newspaper</legend>\
-         <label>Name <input name=title value=\"{}\" required></label>\
-         <label>Number of pages <input type=number name=pages min=1 max=20 value={}></label></fieldset>",
-        esc(&cfg.title),
-        cfg.pages
-    );
-
-    // Sections, grouped by page like the printed paper.
-    h.push_str("<fieldset><legend>Sections</legend>");
-    if cfg.sections.is_empty() {
-        h.push_str("<p class=note>No sections yet: add one below.</p>");
+    h.push_str("<form id=main method=post action=/settings><main><section class=desk><nav class=tabs>");
+    for p in 1..=pages {
+        let _ = write!(h, "<a href=#p{p}>{}{p}</a>", if p == 1 { "Page " } else { "" });
     }
+    h.push_str("<a href=#paper title=\"Number of pages\">+</a></nav><div class=pages>");
+
+    // Per section: (index into cfg.sections, error shown on its block).
     let layout = cfg.layout();
+    let mut blocks_err: HashMap<usize, String> = HashMap::new();
+    for (i, sec) in cfg.sections.iter().enumerate() {
+        let prefix = format!("s{i}_");
+        let e = match widgets::find(&sec.widget) {
+            None => Some(format!("unknown widget {:?}", sec.widget)),
+            Some(_) if notice.fields.keys().any(|k| k.starts_with(&prefix)) => {
+                Some("Not saved: see the fields".into())
+            }
+            Some(w) => widgets::check(&w.fields(), &sec.settings).err(),
+        };
+        if let Some(e) = e {
+            blocks_err.insert(i, e);
+        }
+    }
     for (pi, page) in layout.iter().enumerate() {
-        let _ = write!(h, "<h3>Page {}</h3>", pi + 1);
-        if page.is_empty() {
-            h.push_str("<p class=note>Empty page.</p>");
+        let n = pi + 1;
+        let side = match (cfg.printer.duplex, n % 2) {
+            (false, _) => String::new(),
+            (true, 1) => "front".into(),
+            (true, _) => format!("back of {}", n - 1),
+        };
+        let _ = write!(
+            h,
+            "<div class=pg id=p{n}><div class=\"lbl mono\"><span>Page {n}</span><span>{side}</span></div>\
+             <div class=sheet data-page={n}>"
+        );
+        if n == 1 {
+            let _ = write!(h, "<div class=mast>{}</div>", esc(&cfg.title));
         }
         for sec in page {
-            let i = cfg.sections.iter().position(|s| std::ptr::eq(s, *sec)).unwrap_or_default();
-            let w = widgets::find(&sec.widget);
-            let name = w.as_ref().map_or(sec.widget.as_str(), |w| w.name());
+            let i = index_of(cfg, sec);
+            let (head, sub) = block_text(sec);
+            let (class, sub) = match blocks_err.get(&i) {
+                Some(e) => (" err", esc(e)),
+                None => ("", esc(&sub)),
+            };
             let _ = write!(
                 h,
-                "<div class=section><div class=row><strong>{}</strong>\
-                 <label>Page <select name=s{i}_page>{}</select></label>\
-                 <label>Position <input type=number step=any name=s{i}_order value={}></label>\
-                 <label class=del><input type=checkbox name=s{i}_delete> Remove</label></div>",
-                esc(name),
-                page_options(sec.page),
+                "<a class=\"blk{class}\" href=#s{i} data-s={i}>{}<small>{sub}</small></a>",
+                esc(&head)
+            );
+        }
+        let _ = write!(h, "<a class=slot href=#add{n}>+ add here</a></div></div>");
+    }
+    h.push_str("</div>");
+
+    // The press: global settings as one-line summaries that open their editor.
+    let llm = match cfg.llm.provider.as_str() {
+        "anthropic" => format!("Anthropic, {}", or(&cfg.llm.model, crate::llm::ANTHROPIC_DEFAULT_MODEL)),
+        "openai" => format!("OpenAI-compatible, {}", or(&cfg.llm.model, crate::llm::OPENAI_DEFAULT_MODEL)),
+        _ => "None: plain mode, no editorial writing or summaries".into(),
+    };
+    let rows = [
+        ("paper", "Newspaper", format!("{}, {pages} page{}", cfg.title, if pages == 1 { "" } else { "s" })),
+        (
+            "printer",
+            "Printer",
+            format!(
+                "{}, {}, {}",
+                or(&cfg.printer.name, "no printer set"),
+                if cfg.printer.duplex { "both sides" } else { "one side" },
+                if cfg.printer.color { "colour" } else { "black & white" }
+            ),
+        ),
+        (
+            "schedule",
+            "Schedule",
+            if cfg.schedule.enabled {
+                format!("Every day at {}", cfg.schedule.time)
+            } else {
+                "Off: print by hand".into()
+            },
+        ),
+        ("agent", "Agent", llm),
+    ];
+    h.push_str("<div class=press>");
+    for (id, name, v) in rows {
+        let _ =
+            write!(h, "<div class=row><b>{name}</b><span>{}</span><a href=#{id}>change</a></div>", esc(&v));
+    }
+    h.push_str(
+        "<div class=acts><button class=btn name=then value=print>Save &amp; print now</button></div></div></section>",
+    );
+
+    // The side panel: one editor per block, per "+ add here" slot and per global setting.
+    let open_editor = |h: &mut String, id: &str, kicker: &str, title: &str, sub: &str, open: bool| {
+        let _ = write!(
+            h,
+            "<div class=\"ed{}\" id={id}><a class=close href=#_ aria-label=Close>×</a><div class=mono>{kicker}</div>\
+             <h2>{}</h2><div class=where>{}</div>",
+            if open { " open" } else { "" },
+            esc(title),
+            esc(sub)
+        );
+    };
+    h.push_str(
+        "<aside><div class=\"ed intro\"><div class=mono>Make-up</div><h2>Pick a block</h2>\
+         <p class=where>Click a section on the pages to edit it or move it to another page, \
+         or a <em>change</em> link to set up the paper, printer, schedule and agent. \
+         Changes are kept when you press Save.</p></div>",
+    );
+    for (pi, page) in layout.iter().enumerate() {
+        for (k, sec) in page.iter().enumerate() {
+            let i = index_of(cfg, sec);
+            let w = widgets::find(&sec.widget);
+            let where_ = format!("Page {}, section {} of {}", pi + 1, k + 1, page.len());
+            open_editor(
+                &mut h,
+                &format!("s{i}"),
+                "Selected block",
+                &block_text(sec).0,
+                &where_,
+                notice.fields.keys().any(|f| f.starts_with(&format!("s{i}_"))),
+            );
+            if let Some(e) = blocks_err.get(&i) {
+                let _ = write!(h, "<p class=err>{}</p>", esc(e));
+            }
+            if let Some(w) = w {
+                section_fields(&mut h, i, &w.fields(), &sec.settings, &notice.fields);
+            }
+            let _ = write!(h, "<fieldset class=pos><legend>Move to page</legend>");
+            for p in 1..=pages {
+                let _ = write!(
+                    h,
+                    "<label><input type=radio name=s{i}_page value={p}{}><span>{p}</span></label>",
+                    checked(p == sec.page.clamp(1, pages))
+                );
+            }
+            let _ = write!(
+                h,
+                "</fieldset><label class=\"f inline\">Position <input type=number step=any name=s{i}_order value={}></label>\
+                 <button class=rm name=s{i}_delete value=on>Remove from the paper</button></div>",
                 i + 1
             );
-            if let Some(w) = w {
-                let settings = widgets::with_defaults(&w.fields(), &sec.settings);
-                for field in w.fields() {
-                    let n = format!("s{i}_f_{}", field.key);
-                    let v = settings.get(field.key).cloned().unwrap_or(field.default.clone());
-                    let vs = match &v {
-                        toml::Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    };
-                    let error = notice
-                        .fields
-                        .get(&n)
-                        .map_or(String::new(), |e| format!(" <span class=err>{}</span>", esc(e)));
-                    let input = match field.kind {
-                        FieldKind::Text => format!("<input name={n} value=\"{}\">", esc(&vs)),
-                        FieldKind::Number => {
-                            format!("<input type=number name={n} value=\"{}\">", esc(&vs))
-                        }
-                        FieldKind::Bool => {
-                            format!("<input type=checkbox name={n}{}>", checked(v.as_bool().unwrap_or(false)))
-                        }
-                        FieldKind::Select(opts) => format!(
-                            "<select name={n}>{}</select>",
-                            opts.iter()
-                                .map(|o| format!("<option{}>{}</option>", selected(*o == vs), esc(o)))
-                                .collect::<String>()
-                        ),
-                        FieldKind::Secret => {
-                            let stored = !widgets::get_str(&settings, field.key).is_empty();
-                            h.push_str(&secret_input(&esc(field.label), &n, stored, "", &error));
-                            continue;
-                        }
-                    };
-                    let _ = write!(h, "<label>{} {input}{error}</label>", esc(field.label));
-                }
-            }
-            h.push_str("</div>");
         }
     }
-    h.push_str("</fieldset>");
+    let widget_options = widgets::registry()
+        .iter()
+        .map(|w| format!("<option value={}>{}</option>", w.id(), esc(w.name())))
+        .collect::<String>();
+    for p in 1..=pages {
+        open_editor(
+            &mut h,
+            &format!("add{p}"),
+            "Add a section",
+            &format!("Page {p}"),
+            "Pick a widget.",
+            false,
+        );
+        let _ = write!(
+            h,
+            "<label class=f>Widget <select name=widget form=add{p}>{widget_options}</select></label>\
+             <input type=hidden name=page value={p} form=add{p}>\
+             <button class=\"btn k\" form=add{p}>Add to page {p}</button>\
+             <p class=where>Adding a section reloads the page: save other changes first.</p></div>"
+        );
+    }
+
+    open_editor(
+        &mut h,
+        "paper",
+        "Settings",
+        "Newspaper",
+        "The masthead and the size of each edition.",
+        false,
+    );
+    let _ = write!(
+        h,
+        "<label class=f>Name <input name=title value=\"{}\"></label>\
+         <label class=f>Number of pages <input type=number name=pages min=1 max=20 value={pages}></label></div>",
+        esc(&cfg.title),
+    );
 
     let printer_note = match &printers {
-        Ok(p) if p.is_empty() => "<small>CUPS reports no printers.</small>".to_string(),
+        Ok(p) if p.is_empty() => "<p class=where>CUPS reports no printers.</p>".to_string(),
         Ok(_) => String::new(),
         Err(e) => format!(
-            "<small>Could not list CUPS printers ({}). You can still type a name.</small>",
+            "<p class=where>Could not list CUPS printers ({}). You can still type a name.</p>",
             esc(&format!("{e:#}"))
         ),
     };
+    open_editor(&mut h, "printer", "Settings", "Printer", "Where and how the paper is printed.", false);
     let _ = write!(
         h,
-        "<fieldset><legend>Printer</legend>\
-         <label>CUPS printer <input name=printer_name list=printers value=\"{}\" placeholder=\"e.g. Office_Laser\"></label>\
+        "<label class=f>CUPS printer <input name=printer_name list=printers value=\"{}\" placeholder=\"e.g. Office_Laser\"></label>\
          <datalist id=printers>{}</datalist>{printer_note}\
-         <label><input type=checkbox name=printer_duplex{}> Print on both sides (duplex)</label>\
-         <label>Mode <select name=printer_mode><option value=bw{}>Black &amp; white</option><option value=color{}>Color</option></select></label>\
-         </fieldset>",
+         <label class=\"f inline\"><input type=checkbox name=printer_duplex{}> Print on both sides (duplex)</label>\
+         <label class=f>Mode <select name=printer_mode><option value=bw{}>Black &amp; white</option><option value=color{}>Colour</option></select></label></div>",
         esc(&cfg.printer.name),
         printers
             .unwrap_or_default()
@@ -388,26 +506,40 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
         selected(cfg.printer.color),
     );
 
+    open_editor(
+        &mut h,
+        "schedule",
+        "Settings",
+        "Schedule",
+        "Server local time; needs `serve` running.",
+        false,
+    );
     let _ = write!(
         h,
-        "<fieldset><legend>Schedule</legend>\
-         <label><input type=checkbox name=schedule_enabled{}> Print every day at</label> \
-         <input type=time name=schedule_time value=\"{}\"> <small>(server local time; needs <code>serve</code> running)</small></fieldset>",
+        "<label class=\"f inline\"><input type=checkbox name=schedule_enabled{}> Print every day</label>\
+         <label class=f>At <input type=time name=schedule_time value=\"{}\"></label></div>",
         checked(cfg.schedule.enabled),
         esc(&cfg.schedule.time)
     );
 
     let provider = cfg.llm.provider.as_str();
+    open_editor(
+        &mut h,
+        "agent",
+        "Settings",
+        "Agent",
+        "Optional LLM that writes the editorial and summaries.",
+        false,
+    );
     let _ = write!(
         h,
-        "<fieldset><legend>Agent (optional LLM)</legend>\
-         <label>Provider <select name=llm_provider>\
+        "<label class=f>Provider <select name=llm_provider>\
            <option value=none{}>None: plain mode</option>\
            <option value=anthropic{}>Anthropic (Claude)</option>\
            <option value=openai{}>OpenAI-compatible (Ollama, llama.cpp, OpenAI…)</option></select></label>\
-         <label>Model <input name=llm_model value=\"{}\" placeholder=\"{} / {}\"></label>\
+         <label class=f>Model <input name=llm_model value=\"{}\" placeholder=\"{} / {}\"></label>\
          {}\
-         <label>Base URL (OpenAI-compatible) <input name=llm_base_url value=\"{}\" placeholder=\"{}\"></label></fieldset>",
+         <label class=f>Base URL (OpenAI-compatible) <input name=llm_base_url value=\"{}\" placeholder=\"{}\"></label></div>",
         selected(provider == "none" || provider.is_empty()),
         selected(provider == "anthropic"),
         selected(provider == "openai"),
@@ -424,45 +556,233 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
         esc(&cfg.llm.base_url),
         crate::llm::OPENAI_DEFAULT_BASE_URL,
     );
-
-    h.push_str(
-        "<div class=actions>\
-         <button name=then value=save>Save</button>\
-         <button name=then value=preview formtarget=_blank>Save &amp; preview PDF</button>\
-         <button name=then value=print>Save &amp; print now</button></div></form>",
-    );
-
-    let _ = write!(
-        h,
-        "<form method=post action=/sections/add class=add><fieldset><legend>Add a section</legend>\
-         <select name=widget>{}</select> on <select name=page>{}</select> <button>Add</button></fieldset></form>",
-        widgets::registry()
-            .iter()
-            .map(|w| format!("<option value={}>{}</option>", w.id(), esc(w.name())))
-            .collect::<String>(),
-        page_options(1)
-    );
+    h.push_str("</aside></main></form>");
+    for p in 1..=pages {
+        let _ = write!(h, "<form id=add{p} method=post action=/sections/add></form>");
+    }
+    // Outline the block whose editor is open.
+    let sel = (0..cfg.sections.len())
+        .map(|i| format!("main:has(#s{i}:target) [href=\"#s{i}\"]"))
+        .collect::<Vec<_>>()
+        .join(",");
+    if !sel.is_empty() {
+        let _ = write!(h, "<style>{sel}{{outline:2.5px solid var(--red);outline-offset:2px}}</style>");
+    }
+    h.push_str(SCRIPT);
     h
+}
+
+fn or<'a>(s: &'a str, default: &'a str) -> &'a str {
+    if s.is_empty() { default } else { s }
+}
+
+/// Index of a `cfg.layout()` entry in `cfg.sections`; form field names are built from it.
+fn index_of(cfg: &Config, sec: &Section) -> usize {
+    cfg.sections.iter().position(|s| std::ptr::eq(s, sec)).unwrap_or_default()
+}
+
+/// Heading and one-line summary of a block: its title, and its first few plain settings.
+fn block_text(sec: &Section) -> (String, String) {
+    let Some(w) = widgets::find(&sec.widget) else { return (sec.widget.clone(), String::new()) };
+    let fields = w.fields();
+    let settings = widgets::with_defaults(&fields, &sec.settings);
+    let title = widgets::get_str(&settings, "title");
+    let head = if title.is_empty() { w.name().to_string() } else { title.to_string() };
+    let mut sub: Vec<String> = fields
+        .iter()
+        .filter(|f| {
+            f.key != "title" && matches!(f.kind, FieldKind::Text | FieldKind::Number | FieldKind::Select(_))
+        })
+        .filter_map(|f| match settings.get(f.key)? {
+            toml::Value::String(s) if s.trim().is_empty() => None,
+            toml::Value::String(s) => Some(s.trim().to_string()),
+            v => Some(format!("{}: {v}", f.label)),
+        })
+        .take(2)
+        .collect();
+    if head != w.name() {
+        sub.insert(0, w.name().to_string());
+    }
+    let mut sub = sub.join(", ");
+    if sub.chars().count() > 60 {
+        sub = sub.chars().take(59).collect::<String>() + "…";
+    }
+    (head, sub)
+}
+
+/// The inputs for one section's widget settings, named `s{i}_f_{key}`.
+fn section_fields(
+    h: &mut String,
+    i: usize,
+    fields: &[widgets::Field],
+    stored: &toml::Table,
+    errors: &HashMap<String, String>,
+) {
+    let settings = widgets::with_defaults(fields, stored);
+    for field in fields {
+        let n = format!("s{i}_f_{}", field.key);
+        let v = settings.get(field.key).cloned().unwrap_or(field.default.clone());
+        let vs = match &v {
+            toml::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let error = errors.get(&n).map_or(String::new(), |e| format!(" <span class=err>{}</span>", esc(e)));
+        let label = esc(field.label);
+        let _ = match field.kind {
+            FieldKind::Text => {
+                write!(h, "<label class=f>{label} <input name={n} value=\"{}\">{error}</label>", esc(&vs))
+            }
+            FieldKind::Number => write!(
+                h,
+                "<label class=f>{label} <input type=number name={n} value=\"{}\">{error}</label>",
+                esc(&vs)
+            ),
+            FieldKind::Bool => write!(
+                h,
+                "<label class=\"f inline\"><input type=checkbox name={n}{}> {label}{error}</label>",
+                checked(v.as_bool().unwrap_or(false))
+            ),
+            FieldKind::Select(opts) => write!(
+                h,
+                "<label class=f>{label} <select name={n}>{}</select>{error}</label>",
+                opts.iter()
+                    .map(|o| format!("<option{}>{}</option>", selected(*o == vs), esc(o)))
+                    .collect::<String>()
+            ),
+            FieldKind::Secret => {
+                let stored = !widgets::get_str(&settings, field.key).is_empty();
+                h.push_str(&secret_input(&label, &n, stored, "", &error));
+                Ok(())
+            }
+        };
+    }
+}
+
+/// Optional: drag blocks between and within pages. It only sets the same "Move to page" and
+/// "Position" inputs the editor shows; nothing is saved until Save.
+const SCRIPT: &str = r#"<script>
+const q=(s,r=document)=>r.querySelector(s),qa=(s,r=document)=>r.querySelectorAll(s);
+function renumber(){qa('.blk').forEach((b,n)=>{const o=q(`[name=s${b.dataset.s}_order]`);if(o)o.value=n+1});document.body.classList.add('dirty')}
+function place(b,sheet,before){sheet.insertBefore(b,before&&before!==b?before:q('.slot',sheet));const r=q(`[name=s${b.dataset.s}_page][value="${sheet.dataset.page}"]`);if(r)r.checked=true;renumber()}
+qa('.blk').forEach(b=>{b.draggable=true;b.addEventListener('dragstart',e=>e.dataTransfer.setData('text/x-block',b.dataset.s))});
+qa('.sheet').forEach(s=>{s.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('text/x-block'))e.preventDefault()});
+ s.addEventListener('drop',e=>{const b=q(`.blk[data-s="${e.dataTransfer.getData('text/x-block')}"]`);if(!b)return;e.preventDefault();place(b,s,e.target.closest('.blk'))})});
+qa('.pos input').forEach(r=>r.addEventListener('change',()=>{const i=r.name.slice(1,-5);place(q(`.blk[data-s="${i}"]`),q(`.sheet[data-page="${r.value}"]`))}));
+</script>"#;
+
+static NEWSREADER: &[u8] = include_bytes!("../assets/fonts/newsreader.woff2");
+static NEWSREADER_ITALIC: &[u8] = include_bytes!("../assets/fonts/newsreader-italic.woff2");
+static PLEX_MONO: &[u8] = include_bytes!("../assets/fonts/ibm-plex-mono.woff2");
+
+/// The page's fonts, bundled in the binary (SIL OFL, see `assets/fonts`).
+async fn font(Path(file): Path<String>) -> Response {
+    let bytes = match file.as_str() {
+        "newsreader.woff2" => NEWSREADER,
+        "newsreader-italic.woff2" => NEWSREADER_ITALIC,
+        "ibm-plex-mono.woff2" => PLEX_MONO,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=604800")], bytes)
+        .into_response()
 }
 
 fn page(body: &str) -> String {
     format!(
         r#"<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>Daily Printed · Settings</title>
-<style>
-body{{font:16px/1.45 Georgia,'Times New Roman',serif;max-width:52rem;margin:2rem auto;padding:0 1rem;color:#111;background:#fbf9f4}}
-h1{{font-size:2.6rem;text-align:center;margin:0;letter-spacing:-.01em}} h1+p{{text-align:center;font-style:italic;border-top:1px solid;border-bottom:3px double;margin:.3rem 0 1.5rem;padding:.2rem}}
-fieldset{{border:1px solid #bbb;margin:0 0 1rem;padding:.8rem 1rem;background:#fff}} legend{{font-variant:small-caps;font-weight:bold;font-size:1.1rem}}
-label{{display:block;margin:.35rem 0}} input,select,button{{font:inherit}} input:not([type=checkbox]):not([type=number]):not([type=time]){{width:min(100%,22rem)}} input[type=number]{{width:5rem}}
-h3{{margin:.8rem 0 .3rem;border-bottom:1px solid #ddd}} .section{{border-left:3px solid #111;padding:.2rem .8rem;margin:.6rem 0}}
-.row{{display:flex;gap:1rem;align-items:center;flex-wrap:wrap}} .row label{{display:inline-block}} .del{{color:#9b1c1c}}
-.actions{{display:flex;gap:.6rem;flex-wrap:wrap}} button{{padding:.4rem .9rem;border:1px solid #111;background:#111;color:#fff;cursor:pointer}} button+button{{background:#fff;color:#111}}
-.msg{{background:#eef6e8;border:1px solid #9c9;padding:.5rem}} .errbox{{background:#fbeaea;border:1px solid #9b1c1c;color:#9b1c1c;padding:.5rem;font-weight:bold}} .err{{color:#9b1c1c}} .note,small{{color:#555}} .add{{margin-top:1rem}}
-</style>
-<h1>The Daily Printed</h1><p>Settings</p>
+<style>{STYLE}</style>
 {body}</html>"#
     )
 }
+
+const STYLE: &str = r#"
+@font-face{font-family:Newsreader;src:url(/fonts/newsreader.woff2) format("woff2");font-weight:200 800;font-display:swap}
+@font-face{font-family:Newsreader;src:url(/fonts/newsreader-italic.woff2) format("woff2");font-weight:200 800;font-style:italic;font-display:swap}
+@font-face{font-family:"IBM Plex Mono";src:url(/fonts/ibm-plex-mono.woff2) format("woff2");font-weight:400;font-display:swap}
+:root{--blue:#6FA8DC;--blue2:#B9D5EE;--ink:#141414;--red:#D2321E;--grey:#6b6b6b;--paper:#fff;--mono:"IBM Plex Mono",ui-monospace,monospace}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--paper);color:var(--ink);font-family:Newsreader,Georgia,serif;font-size:16px;line-height:1.3}
+a{color:inherit}
+.mono{font-family:var(--mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--blue)}
+header{display:flex;align-items:baseline;gap:24px;padding:22px 40px 14px;border-bottom:1px solid var(--blue)}
+header h1{font-size:30px;font-weight:700;letter-spacing:-.5px}
+header .sub{font-style:italic;color:var(--grey)}
+header .sp{flex:1}
+header .pv{order:1}header .k{order:2}
+.btn{font-family:var(--mono);font-size:13px;border:1.5px solid var(--ink);background:#fff;color:var(--ink);padding:8px 14px;cursor:pointer;border-radius:0}
+.btn.k{background:var(--ink);color:#fff}
+.dirty header .k::after{content:" *"}
+.note{margin:12px 40px 0;padding:8px 12px;border:1px solid var(--blue2);font-size:15px}
+.msg{border-color:#7a9}.errbox{border-color:var(--red);color:var(--red);font-weight:600}
+main{display:grid;grid-template-columns:1fr 400px;min-height:calc(100vh - 70px)}
+.desk{padding:26px 40px;border-right:1px solid var(--blue);min-width:0}
+.pages{display:flex;flex-wrap:wrap;gap:26px}
+.pg{width:220px}
+.pg .lbl{display:flex;justify-content:space-between;margin-bottom:6px;min-height:14px}
+.sheet{aspect-ratio:210/297;border:1px solid var(--ink);padding:10px 9px;display:flex;flex-direction:column;gap:7px;
+ background-image:linear-gradient(to right,transparent 33.1%,var(--blue2) 33.1%,var(--blue2) 33.5%,transparent 33.5%,transparent 66.5%,var(--blue2) 66.5%,var(--blue2) 66.9%,transparent 66.9%)}
+.mast{text-align:center;font-weight:700;font-size:17px;border-bottom:3px double var(--ink);padding-bottom:3px;overflow-wrap:anywhere}
+.blk{display:block;min-height:52px;border:1px solid var(--ink);background:#fff;padding:5px 6px;font-size:12.5px;line-height:1.15;font-weight:600;text-decoration:none;overflow-wrap:anywhere}
+.blk:hover,.blk:focus-visible{outline:2.5px solid var(--blue);outline-offset:2px}
+.blk small{display:block;font-weight:400;font-style:italic;color:var(--grey);font-size:11px;margin-top:2px}
+.blk.err{border:1.5px dashed var(--red)}
+.blk.err small{color:var(--red);font-style:normal}
+.slot{display:block;border:1px dashed var(--blue);color:var(--blue);font-family:var(--mono);font-size:11px;text-align:center;padding:9px 0;text-decoration:none;background:#fff}
+.press{margin-top:34px;border-top:1px solid var(--blue)}
+.press .row{display:grid;grid-template-columns:150px 1fr auto;gap:18px;padding:13px 0;border-bottom:1px solid var(--blue2);align-items:baseline}
+.press .row b{font-weight:600}
+.press .row a{font-family:var(--mono);font-size:12px}
+.acts{padding:16px 0}
+aside{padding:26px 30px;position:sticky;top:0;align-self:start;max-height:100vh;overflow:auto}
+aside h2{font-size:28px;font-weight:700;letter-spacing:-.3px;margin:6px 0 2px;overflow-wrap:anywhere}
+aside .where{font-style:italic;color:var(--grey);margin-bottom:20px}
+.ed{display:none;position:relative;scroll-margin-top:220px}
+.ed.intro,.ed.open,.ed:target{display:block}
+aside:has(.ed:target) .ed:not(:target),aside:has(.open) .intro{display:none}
+.ed.open~.ed.open{margin-top:30px;padding-top:20px;border-top:1px solid var(--blue2)}
+.ed>.err{margin-bottom:14px}
+.close{position:absolute;right:0;top:-6px;font-size:24px;text-decoration:none;display:none}
+.f{display:block;margin-bottom:16px}
+.f input,.f select{display:block;width:100%;margin-top:5px;font:inherit;font-size:16px;padding:8px 10px;border:1px solid var(--ink);background:#fff;border-radius:0}
+.f.inline{display:flex;gap:10px;align-items:center}
+.f.inline input{width:auto;margin:0}
+.f input[type=checkbox]{width:18px;height:18px;accent-color:var(--ink)}
+.f input[type=number]{max-width:9rem}
+.err{color:var(--red)}
+.pos{border:0;display:flex;gap:6px;align-items:center;margin-bottom:18px;flex-wrap:wrap}
+.pos legend{float:left;font-family:var(--mono);font-size:12px;padding:6px 10px 6px 0}
+.pos input{position:absolute;opacity:0}
+.pos span{display:block;border:1px solid var(--ink);font-family:var(--mono);font-size:12px;padding:6px 10px;cursor:pointer}
+.pos input:checked+span{background:var(--ink);color:#fff}
+.pos input:focus-visible+span{outline:2px solid var(--blue);outline-offset:2px}
+.rm{color:var(--red);font-family:var(--mono);font-size:12px;margin-top:26px;display:block;background:none;border:0;cursor:pointer;text-decoration:underline}
+.tabs{display:none}
+.plain{padding:40px}
+@media (max-width:600px){
+ header{padding:14px 16px 10px;gap:10px;align-items:center}
+ header h1{font-size:22px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ header .sub,header .sp{display:none}
+ .btn{padding:7px 10px;white-space:nowrap}
+ .note{margin:10px 16px 0}
+ main{display:block}
+ .desk{padding:12px 16px;border:0}
+ .tabs{display:flex;gap:6px;margin-bottom:12px;position:sticky;top:0;background:#fff;padding:6px 0;z-index:1}
+ .tabs a{font-family:var(--mono);font-size:13px;border:1px solid var(--ink);padding:7px 12px;text-decoration:none}
+ .pages{display:block}
+ .pg{width:100%;margin-bottom:22px;scroll-margin-top:56px}
+ .sheet{padding:12px}
+ .mast{font-size:22px}
+ .blk{font-size:15px;padding:8px;min-height:72px}.blk small{font-size:13px}
+ .press .row{grid-template-columns:90px 1fr auto;gap:10px}
+ aside{display:none;position:fixed;left:0;right:0;bottom:0;top:auto;max-height:60vh;overflow:auto;background:#fff;border-top:2.5px solid var(--red);padding:16px 16px 22px;z-index:2}
+ aside:has(.ed:target),aside:has(.open){display:block}
+ aside .intro{display:none}
+ aside h2{font-size:22px;margin-top:2px}aside .where{margin-bottom:12px}
+ .close{display:block}
+ .f{margin-bottom:11px}
+ .rm{margin-top:14px}
+}
+"#;
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -571,6 +891,9 @@ mod tests {
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(html.contains("Not saved"));
         assert!(html.contains("<span class=err>must be one of: celsius, fahrenheit</span>"), "{html}");
+        // The block is marked and its editor is open without a click (no URL fragment after a post).
+        assert!(html.contains("<a class=\"blk err\" href=#s0"), "{html}");
+        assert!(html.contains("<div class=\"ed open\" id=s0>"), "{html}");
         assert_eq!(Config::load(dir.path()).unwrap(), old);
     }
 
@@ -603,6 +926,59 @@ mod tests {
         assert_eq!(status(Some("s3cret"), Some("Basic !!!")).await, StatusCode::UNAUTHORIZED);
         assert_eq!(status(Some("s3cret"), Some(right)).await, StatusCode::OK);
         assert_eq!(status(Some("s3cret"), Some(other_user)).await, StatusCode::OK);
+    }
+
+    #[test]
+    fn make_up_draws_pages_blocks_and_editors() {
+        let mut cfg = Config {
+            title: "The Springfield Times".into(),
+            pages: 2,
+            sections: vec![
+                Section { widget: "hackernews".into(), page: 1, settings: Default::default() },
+                Section { widget: "weather".into(), page: 2, settings: Default::default() },
+                Section { widget: "nope".into(), page: 1, settings: Default::default() },
+            ],
+            ..Default::default()
+        };
+        cfg.printer.duplex = true;
+        let html = settings_html(&cfg, Ok(vec![]), Notice::default(), false);
+        // One drawn sheet per page; with duplex, page 2 is the back of page 1.
+        assert!(html.contains("<div class=pg id=p1>") && html.contains("<div class=pg id=p2>"));
+        assert!(html.contains("<span>front</span>") && html.contains("<span>back of 1</span>"));
+        assert!(html.contains("<div class=mast>The Springfield Times</div>"));
+        // Blocks open their editor; "Move to page" is a plain radio group posted with the form.
+        assert!(html.contains("href=#s1 data-s=1>Weather"), "{html}");
+        assert!(html.contains("<input type=radio name=s1_page value=2 checked>"));
+        assert!(html.contains("<input type=radio name=s0_page value=2>"));
+        assert!(html.contains("<button class=rm name=s0_delete value=on>"));
+        // Stored config the page can't edit is flagged on its block.
+        assert!(html.contains("<a class=\"blk err\" href=#s2 data-s=2>nope<small>unknown widget"), "{html}");
+        // Each page's "+ add here" opens an add form for that page.
+        assert!(html.contains("href=#add2>+ add here") && html.contains("<form id=add2 method=post"));
+        assert!(html.contains("<input type=hidden name=page value=2 form=add2>"));
+        // Global settings and the preview stay reachable.
+        for id in ["paper", "printer", "schedule", "agent"] {
+            assert!(html.contains(&format!("href=#{id}>change</a>")), "{id}");
+            assert!(html.contains(&format!("id={id}>")), "{id}");
+        }
+        assert!(html.contains("name=then value=preview") && html.contains("name=then value=print"));
+        assert!(!html.contains("fonts.googleapis"));
+        cfg.printer.duplex = false;
+        let one_side = settings_html(&cfg, Ok(vec![]), Notice::default(), false);
+        assert!(!one_side.contains("back of 1") && !one_side.contains("<span>front</span>"));
+    }
+
+    #[tokio::test]
+    async fn fonts_are_served_from_the_binary() {
+        use tower::ServiceExt;
+        let st =
+            Arc::new(AppState { data_dir: "/nonexistent".into(), dry_run: true, lock: Default::default() });
+        let get = |path: &str| axum::http::Request::get(path).body(axum::body::Body::empty()).unwrap();
+        let res = app(st.clone(), None).oneshot(get("/fonts/newsreader.woff2")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "font/woff2");
+        let res = app(st, None).oneshot(get("/fonts/..%2FCargo.toml")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
     }
 
     #[test]

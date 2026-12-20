@@ -12,8 +12,11 @@ newspaper-style PDF and sends it to your CUPS printer.
 
 ## Features
 
-- **Settings page** in the browser (server-rendered, no JavaScript): number of
-  pages, sections per page, printer, duplex, color or black & white, daily print time.
+- **Settings page** in the browser, drawn as the paper's make-up: each page at A4
+  proportion with a block per section. Click a block to edit it or move it to another
+  page. Also the number of pages, printer, duplex, color or black & white, daily print
+  time and the agent. Server-rendered plain forms that work without JavaScript
+  (scripts only add drag-and-drop), with its fonts bundled in the binary.
 - **Widgets** you place on pages. Built in:
   - *Hacker News*: top stories with points, comments, domain and a short summary of
     the linked page (LLM summary when configured, otherwise the page's description
