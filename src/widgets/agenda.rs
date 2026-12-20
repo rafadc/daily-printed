@@ -1,6 +1,7 @@
 //! Today's (and optionally the next days') events from iCalendar (.ics) feeds.
 
 use super::{Ctx, Field, FieldKind, Output, Widget, get_str, text};
+use crate::i18n::{self, t, tf};
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
@@ -54,14 +55,15 @@ impl Widget for Agenda {
             // Never put the URL in a message: it is a secret and the message gets printed.
             match body.and_then(|b| parse(&b, tz, from, to)) {
                 Ok(evs) => events.extend(evs),
-                Err(e) => failures.push(format!("calendar {}: {e:#}", i + 1)),
+                Err(e) => failures.push((i + 1, format!("{e:#}"))),
             }
         }
         if failures.len() == urls.len() {
-            bail!("{}", failures.join("; "));
+            let msgs: Vec<String> = failures.iter().map(|(i, e)| format!("calendar {i}: {e}")).collect();
+            bail!("{}", msgs.join("; "));
         }
         let all_day = s.get("all_day").and_then(|v| v.as_bool()).unwrap_or(true);
-        Ok(render(&agenda(&events, today, days, tz, all_day), tz, &failures))
+        Ok(render(&agenda(&events, today, days, tz, all_day), tz, &failures, ctx.lang))
     }
 }
 
@@ -237,7 +239,7 @@ fn expand(
         (None, None) if all_day => Duration::days(1),
         _ => Duration::zero(),
     };
-    let title = prop("SUMMARY").filter(|t| !t.is_empty()).unwrap_or_else(|| "(no title)".into());
+    let title = prop("SUMMARY").filter(|t| !t.is_empty()).unwrap_or_else(|| NO_TITLE.into());
     let location = prop("LOCATION").unwrap_or_default();
     let event = |start: DateTime<Tz>| Event {
         start,
@@ -275,6 +277,8 @@ fn expand(
     )
 }
 
+const NO_TITLE: &str = "(no title)";
+
 /// One printed day: its date and events, all-day ones first, then by start time.
 pub type Day = (NaiveDate, Vec<Event>);
 
@@ -297,10 +301,10 @@ pub fn agenda(events: &[Event], today: NaiveDate, days: u32, tz: Tz, all_day: bo
         .collect()
 }
 
-fn time_label(e: &Event, date: NaiveDate, tz: Tz) -> String {
+fn time_label(e: &Event, date: NaiveDate, tz: Tz, lang: &str) -> String {
     let (s, end) = (e.start.with_timezone(&tz), e.end.with_timezone(&tz));
     if e.all_day {
-        return "All day".into();
+        return t(lang, "All day").into();
     }
     let from = if s.date_naive() < date { "…".to_string() } else { s.format("%H:%M").to_string() };
     if end <= s {
@@ -314,21 +318,26 @@ fn time_label(e: &Event, date: NaiveDate, tz: Tz) -> String {
     format!("{from}–{to}")
 }
 
-fn render(days: &[Day], tz: Tz, failures: &[String]) -> Output {
+/// `failures`: (calendar number, error) for feeds that failed while others loaded.
+fn render(days: &[Day], tz: Tz, failures: &[(usize, String)], lang: &str) -> Output {
     let today = days.first().map(|d| d.0);
     let mut typst = String::new();
     let mut digest = vec![];
     for (date, evs) in days {
+        let long = i18n::date(lang, date.and_time(chrono::NaiveTime::MIN), "%A %-d %B");
         let label = match (*date - today.unwrap_or(*date)).num_days() {
-            0 => format!("Today · {}", date.format("%A %-d %B")),
-            1 => format!("Tomorrow · {}", date.format("%A %-d %B")),
-            _ => date.format("%A %-d %B").to_string(),
+            0 => tf(lang, "Today · {}", &[&long]),
+            1 => tf(lang, "Tomorrow · {}", &[&long]),
+            _ => long,
         };
         if days.len() > 1 {
             typst.push_str(&format!("#kicker({})\n", text(&label)));
         }
         if evs.is_empty() {
-            typst.push_str("#text(fill: muted, style: \"italic\", \"Nothing scheduled.\")\n#v(0.3em)\n");
+            typst.push_str(&format!(
+                "#text(fill: muted, style: \"italic\", {})\n#v(0.3em)\n",
+                text(t(lang, "Nothing scheduled."))
+            ));
             digest.push(format!("{label}: nothing scheduled"));
             continue;
         }
@@ -342,8 +351,8 @@ fn render(days: &[Day], tz: Tz, failures: &[String]) -> Output {
                 };
                 format!(
                     "[#text(size: 8.5pt, weight: \"bold\", {})], [#text(weight: \"bold\", {}){place}]",
-                    text(&time_label(e, *date, tz)),
-                    text(&e.title)
+                    text(&time_label(e, *date, tz, lang)),
+                    text(if e.title == NO_TITLE { t(lang, NO_TITLE) } else { &e.title })
                 )
             })
             .collect();
@@ -353,13 +362,13 @@ fn render(days: &[Day], tz: Tz, failures: &[String]) -> Output {
             rows.join(",\n")
         ));
         let items: Vec<String> =
-            evs.iter().map(|e| format!("{} {}", time_label(e, *date, tz), e.title)).collect();
+            evs.iter().map(|e| format!("{} {}", time_label(e, *date, tz, lang), e.title)).collect();
         digest.push(format!("{label}: {}", items.join("; ")));
     }
-    for f in failures {
+    for (i, e) in failures {
         typst.push_str(&format!(
             "#text(size: 7.5pt, fill: muted, style: \"italic\", {})\n",
-            text(&format!("Could not load {f}"))
+            text(&tf(lang, "Could not load calendar {}: {}", &[i, e]))
         ));
     }
     Output { typst, digest: format!("Agenda. {}", digest.join(". ")) }
@@ -378,7 +387,9 @@ mod tests {
 
     fn titles(days: &[Day]) -> Vec<Vec<(String, String)>> {
         days.iter()
-            .map(|(date, evs)| evs.iter().map(|e| (time_label(e, *date, MADRID), e.title.clone())).collect())
+            .map(|(date, evs)| {
+                evs.iter().map(|e| (time_label(e, *date, MADRID, "en"), e.title.clone())).collect()
+            })
             .collect()
     }
 
@@ -456,7 +467,7 @@ mod tests {
 
     #[test]
     fn renders_rows_and_escapes_text() {
-        let out = render(&fixture_on("2026-12-21", 2, true), MADRID, &["calendar 2: timed out".into()]);
+        let out = render(&fixture_on("2026-12-21", 2, true), MADRID, &[(2, "timed out".into())], "en");
         assert!(out.typst.contains("#kicker(\"Today · Monday 21 December\")"), "{}", out.typst);
         assert!(out.typst.contains("\"Room \\\"Atlas\\\" #2\""), "{}", out.typst);
         assert!(out.typst.contains("Could not load calendar 2: timed out"));
@@ -465,8 +476,17 @@ mod tests {
 
     #[test]
     fn empty_day_says_so() {
-        let out = render(&[(day("2026-12-21"), vec![])], MADRID, &[]);
+        let out = render(&[(day("2026-12-21"), vec![])], MADRID, &[], "en");
         assert!(out.typst.contains("Nothing scheduled."));
+    }
+
+    #[test]
+    fn spanish_labels_and_dates() {
+        let out = render(&fixture_on("2026-12-21", 2, true), MADRID, &[(2, "timed out".into())], "es");
+        assert!(out.typst.contains("#kicker(\"Hoy · lunes 21 de diciembre\")"), "{}", out.typst);
+        assert!(out.typst.contains("#kicker(\"Mañana · martes 22 de diciembre\")"), "{}", out.typst);
+        assert!(out.typst.contains("Todo el día") && out.typst.contains("No se pudo cargar el calendario 2"));
+        assert!(!out.typst.contains("All day"));
     }
 
     #[test]

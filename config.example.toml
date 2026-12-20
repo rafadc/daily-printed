@@ -1,6 +1,7 @@
 # Example config. The real one lives in your data dir (default
 # ~/.local/share/daily-printed/config.toml) and is written by the settings page.
 title = "The Daily Printed"
+language = "en"        # printed edition language: "en" or "es" (dates, headings, LLM text, Wikipedia…)
 pages = 2
 
 [printer]

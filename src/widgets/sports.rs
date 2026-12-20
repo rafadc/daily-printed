@@ -1,4 +1,5 @@
 use super::{Ctx, Field, FieldKind, Output, Widget, get_str, text};
+use crate::i18n::{self, t, tf};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, Utc};
@@ -79,7 +80,7 @@ impl Widget for Sports {
         let show = get_str(s, "show");
         let results = if show == "fixtures" { vec![] } else { results };
         let fixtures = if show == "results" { vec![] } else { fixtures };
-        Ok(render(&results, &fixtures, &missing, today, &tz))
+        Ok(render(&results, &fixtures, &missing, today, &tz, ctx.lang))
     }
 }
 
@@ -264,20 +265,27 @@ pub fn pick(teams: Vec<TeamEvents>, latest: bool, today: NaiveDate, tz: &Tz) -> 
     (results, fixtures)
 }
 
-fn render(results: &[Event], fixtures: &[Event], missing: &[String], today: NaiveDate, tz: &Tz) -> Output {
+fn render(
+    results: &[Event],
+    fixtures: &[Event],
+    missing: &[String],
+    today: NaiveDate,
+    tz: &Tz,
+    lang: &str,
+) -> Output {
     let when = |e: &Event, time: bool| {
         let t = tz.at(e.start);
         match (t.date() == today, time) {
             (true, true) => t.format("%H:%M").to_string(),
-            (true, false) => "Today".into(),
-            (false, true) => t.format("%a %-d %b, %H:%M").to_string(),
-            (false, false) => t.format("%a %-d %b").to_string(),
+            (true, false) => i18n::t(lang, "Today").into(),
+            (false, true) => i18n::date(lang, t, "%a %-d %b, %H:%M"),
+            (false, false) => i18n::date(lang, t, "%a %-d %b"),
         }
     };
     let row = |e: &Event, time: bool| {
         let (mid, bold) = match &e.score {
             Some((h, a)) => (format!("{h}–{a}"), true),
-            None => ("v".into(), false),
+            None => (t(lang, "v").to_string(), false),
         };
         // A started or finished fixture shows its score and status instead of the kick-off time.
         let note = if !time || e.score.is_none() { when(e, time) } else { e.status.clone() };
@@ -300,17 +308,20 @@ fn render(results: &[Event], fixtures: &[Event], missing: &[String], today: Naiv
             "#kicker({})\n#table(columns: (auto, 1fr, auto, 1fr, auto), stroke: none, \
              inset: (x: 3pt, y: 2.5pt), align: (left, right, center, left, right) .map(a => a + horizon),\n  \
              table.hline(stroke: 0.4pt + muted),\n  {rows}\n  table.hline(stroke: 0.4pt + muted))\n",
-            text(label)
+            text(t(lang, label))
         )
     };
     let mut typst = table("Results", results, false) + &table("Fixtures", fixtures, true);
     if typst.is_empty() {
-        typst = "#text(fill: muted, style: \"italic\", \"No matches for your teams.\")\n".into();
+        typst = format!(
+            "#text(fill: muted, style: \"italic\", {})\n",
+            text(t(lang, "No matches for your teams."))
+        );
     }
     if !missing.is_empty() {
         typst += &format!(
             "#text(size: 7pt, fill: muted, {})\n",
-            text(&format!("Not loaded: {}", missing.join("; ")))
+            text(&tf(lang, "Not loaded: {}", &[&missing.join("; ")]))
         );
     }
     let line = |e: &Event| match &e.score {
@@ -413,14 +424,19 @@ mod tests {
     fn renders_tables_and_escapes_names() {
         let (mut r, f) = pick(vec![team()], false, day("2026-12-19"), &utc());
         r[0].home = "Evil #pagebreak() \"FC\"".into();
-        let out = render(&r, &f, &["Nowhere (team not found)".into()], day("2026-12-19"), &utc());
+        let out = render(&r, &f, &["Nowhere (team not found)".into()], day("2026-12-19"), &utc(), "en");
         assert!(out.typst.contains(r#""Evil #pagebreak() \"FC\"""#), "{}", out.typst);
         assert!(out.typst.contains("kicker(\"Results\")") && out.typst.contains("kicker(\"Fixtures\")"));
         assert!(out.typst.contains("\"20:00\""), "today's kick-off time: {}", out.typst);
         assert!(out.typst.contains("Not loaded: Nowhere"));
         assert!(out.digest.contains("2-1 Riverside Rovers"), "{}", out.digest);
-        let empty = render(&[], &[], &[], day("2026-12-19"), &utc());
+        let empty = render(&[], &[], &[], day("2026-12-19"), &utc(), "en");
         assert!(empty.typst.contains("No matches"));
+        let es = render(&r, &f, &[], day("2026-12-19"), &utc(), "es");
+        assert!(
+            es.typst.contains("kicker(\"Resultados\")") && es.typst.contains("kicker(\"Próximos partidos\")")
+        );
+        assert!(!es.typst.contains("Today"), "{}", es.typst);
         assert!(
             crate::render::pdf(format!(
                 "#let accent = black\n#let muted = gray\n#let kicker(b) = b\n{}",

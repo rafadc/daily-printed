@@ -1,5 +1,6 @@
 mod config;
 mod edition;
+mod i18n;
 mod llm;
 mod render;
 mod web;

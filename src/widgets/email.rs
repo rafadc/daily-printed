@@ -5,6 +5,7 @@
 
 use super::hackernews::truncate;
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use crate::i18n::{self, t, tf};
 use crate::llm::Llm;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -58,8 +59,9 @@ impl Widget for Email {
         let mails = tokio::time::timeout(SESSION_TIMEOUT, connect_and_fetch(host, port, tls, &q))
             .await
             .context("the mail server took too long")??;
-        let summaries = futures::future::join_all(mails.iter().map(|m| summarize(m, ctx.llm))).await;
-        Ok(render(&q, &mails, &summaries, Local::now()))
+        let summaries =
+            futures::future::join_all(mails.iter().map(|m| summarize(m, ctx.llm, ctx.lang))).await;
+        Ok(render(&q, &mails, &summaries, Local::now(), ctx.lang))
     }
 }
 
@@ -115,11 +117,11 @@ impl Query {
         self.now - TimeDelta::hours(self.hours)
     }
 
-    fn describe(&self) -> String {
+    fn describe(&self, lang: &str) -> String {
         match self.filter.as_str() {
-            "flagged" => "flagged".into(),
-            "recent" => format!("from the last {} hours", self.hours),
-            _ => "unread".into(),
+            "flagged" => t(lang, "flagged").into(),
+            "recent" => tf(lang, "from the last {} hours", &[&self.hours]),
+            _ => t(lang, "unread").into(),
         }
     }
 }
@@ -191,6 +193,9 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(io: S, q: &Query) -> Result<
     Ok(mails)
 }
 
+const UNKNOWN_SENDER: &str = "(unknown sender)";
+const NO_SUBJECT: &str = "(no subject)";
+
 /// One FETCH response → a message. Items that can't be parsed are skipped, not fatal.
 fn parse_fetch(r: &Resp) -> Option<Mail> {
     let raw = r.literals.first()?;
@@ -199,14 +204,14 @@ fn parse_fetch(r: &Resp) -> Option<Mail> {
         .from()
         .and_then(|a| a.first())
         .and_then(|a| a.name().or(a.address()))
-        .unwrap_or("(unknown sender)")
+        .unwrap_or(UNKNOWN_SENDER)
         .to_string();
     let received = internal_date(&r.text)
         .or_else(|| msg.date().and_then(|d| DateTime::from_timestamp(d.to_timestamp(), 0)))
         .unwrap_or_default();
     Some(Mail {
         from,
-        subject: msg.subject().filter(|s| !s.trim().is_empty()).unwrap_or("(no subject)").trim().to_string(),
+        subject: msg.subject().filter(|s| !s.trim().is_empty()).unwrap_or(NO_SUBJECT).trim().to_string(),
         received,
         body: msg.body_text(0).map(|b| b.chars().take(4000).collect()).unwrap_or_default(),
     })
@@ -289,14 +294,17 @@ fn quote(s: &str) -> Result<String> {
     Ok(format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
 }
 
-async fn summarize(m: &Mail, llm: Option<&dyn Llm>) -> String {
+async fn summarize(m: &Mail, llm: Option<&dyn Llm>, lang: &str) -> String {
     let plain = first_lines(&m.body);
     if let Some(llm) = llm.filter(|_| plain.len() >= 80) {
         let prompt = format!("From: {}\nSubject: {}\n\n{}", m.from, m.subject, m.body);
         match llm
             .complete(
-                "You write a printed morning digest of someone's inbox. Summarize the email in one \
-                 short plain sentence (max 25 words). No preamble, no markdown.",
+                &format!(
+                    "You write a printed morning digest of someone's inbox. Summarize the email in one \
+                     short plain sentence (max 25 words). No preamble, no markdown.{}",
+                    i18n::write_in(lang)
+                ),
                 &prompt,
                 80,
             )
@@ -332,21 +340,24 @@ fn first_lines(body: &str) -> String {
     truncate(&out, 160)
 }
 
-fn when(received: DateTime<Utc>, now: DateTime<Local>) -> String {
+fn when(received: DateTime<Utc>, now: DateTime<Local>, lang: &str) -> String {
     let t = received.with_timezone(&now.timezone());
-    if t.date_naive() == now.date_naive() { t.format("%H:%M") } else { t.format("%a %-d %b, %H:%M") }
-        .to_string()
+    if t.date_naive() == now.date_naive() {
+        t.format("%H:%M").to_string()
+    } else {
+        i18n::date(lang, t.naive_local(), "%a %-d %b, %H:%M")
+    }
 }
 
-fn render(q: &Query, mails: &[Mail], summaries: &[String], now: DateTime<Local>) -> Output {
-    let what = q.describe();
+fn render(q: &Query, mails: &[Mail], summaries: &[String], now: DateTime<Local>, lang: &str) -> Output {
+    let what = q.describe(lang);
     if mails.is_empty() {
         return Output {
             typst: format!(
                 "#text(style: \"italic\", fill: muted, {})",
-                text(&format!("No {what} messages in {}.", q.folder))
+                text(&tf(lang, "No {} messages in {}.", &[&what, &q.folder]))
             ),
-            digest: format!("Email: no {what} messages."),
+            digest: format!("Email: no {} messages.", q.describe("en")),
         };
     }
     let blocks: Vec<String> = mails
@@ -360,15 +371,15 @@ fn render(q: &Query, mails: &[Mail], summaries: &[String], now: DateTime<Local>)
                  grid(columns: (1fr, auto), column-gutter: 0.6em, \
                  text(size: 8pt, weight: \"bold\", fill: accent, {}), text(size: 7.5pt, fill: muted, {})); \
                  par(text(size: 10pt, weight: \"bold\", hyphenate: false, {})); {summary} }})\n",
-                text(&m.from),
-                text(&when(m.received, now)),
-                text(&m.subject),
+                text(if m.from == UNKNOWN_SENDER { t(lang, UNKNOWN_SENDER) } else { &m.from }),
+                text(&when(m.received, now, lang)),
+                text(if m.subject == NO_SUBJECT { t(lang, NO_SUBJECT) } else { &m.subject }),
             )
         })
         .collect();
     let count = match mails.len() {
-        1 => format!("1 {what} message in {}", q.folder),
-        n => format!("{n} {what} messages in {}", q.folder),
+        1 => tf(lang, "1 {} message in {}", &[&what, &q.folder]),
+        n => tf(lang, "{} {} messages in {}", &[&n, &what, &q.folder]),
     };
     // Typst columns don't balance, so split the list in two halves (newest on the left).
     let (left, right) = blocks.split_at(blocks.len().div_ceil(2));
@@ -564,11 +575,27 @@ mod tests {
             received: now(),
             body: String::new(),
         };
-        let out = render(&q, &[mail], &["sum".into()], local);
+        let out = render(&q, &[mail], &["sum".into()], local, "en");
         assert!(out.typst.contains(r#""*bold* \"quote\"""#), "{}", out.typst);
         assert!(out.typst.contains("\"1 unread message in INBOX\""));
         assert!(out.digest.contains("#Ana — *bold*"));
-        let out = render(&q, &[], &[], local);
+        let out = render(&q, &[], &[], local, "en");
         assert!(out.typst.contains("No unread messages in INBOX."));
+        let out = render(&q, &[], &[], local, "es");
+        assert!(out.typst.contains("No hay mensajes sin leer en INBOX."), "{}", out.typst);
+    }
+
+    #[tokio::test]
+    async fn llm_summary_is_asked_in_the_publication_language() {
+        let llm = crate::widgets::tests::RecordingLlm::default();
+        let mail = Mail {
+            from: "Ana".into(),
+            subject: "Plans".into(),
+            received: now(),
+            body: "Shall we meet on Saturday at the market and then walk along the river to the old bridge?"
+                .into(),
+        };
+        assert_eq!(summarize(&mail, Some(&llm), "es").await, "summary");
+        assert!(llm.systems().iter().all(|s| s.ends_with("Write in Spanish.")), "{:?}", llm.systems());
     }
 }

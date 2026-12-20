@@ -2,7 +2,9 @@
 //! per-channel feeds (`https://www.youtube.com/feeds/videos.xml?channel_id=…`, no API key).
 
 use super::hackernews::{balance, truncate};
+use super::rss::ago;
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use crate::i18n::{self, tf};
 use crate::llm::Llm;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
@@ -62,8 +64,8 @@ impl Widget for Podcasts {
         if items.is_empty() {
             bail!("nothing new in the last {hours} hours");
         }
-        futures::future::join_all(items.iter_mut().map(|i| summarize(i, ctx.llm))).await;
-        Ok(render(&items, &errors, Utc::now()))
+        futures::future::join_all(items.iter_mut().map(|i| summarize(i, ctx.llm, ctx.lang))).await;
+        Ok(render(&items, &errors, Utc::now(), ctx.lang))
     }
 }
 
@@ -162,7 +164,7 @@ pub fn select(mut items: Vec<Item>, now: DateTime<Utc>, max_age: Age, count: usi
 
 /// 1-2 sentence summary: from the LLM when configured and the description is long enough,
 /// else the cleaned description, truncated.
-async fn summarize(item: &mut Item, llm: Option<&dyn Llm>) {
+async fn summarize(item: &mut Item, llm: Option<&dyn Llm>, lang: &str) {
     let Some(desc) = item.summary.take() else { return };
     if let Some(llm) = llm.filter(|_| desc.len() >= 300) {
         let prompt = format!(
@@ -173,8 +175,11 @@ async fn summarize(item: &mut Item, llm: Option<&dyn Llm>) {
         );
         match llm
             .complete(
-                "You write for a printed newspaper. In 1-2 plain sentences, say what this podcast \
-                 episode or video is about. No preamble, no markdown, no links.",
+                &format!(
+                    "You write for a printed newspaper. In 1-2 plain sentences, say what this podcast \
+                     episode or video is about. No preamble, no markdown, no links.{}",
+                    i18n::write_in(lang)
+                ),
                 &prompt,
                 200,
             )
@@ -198,22 +203,13 @@ pub fn fmt_duration(d: Duration) -> String {
     }
 }
 
-fn ago(now: DateTime<Utc>, when: DateTime<Utc>) -> String {
-    let mins = (now - when).num_minutes().max(0);
-    match mins {
-        0..60 => format!("{mins} min ago"),
-        60..2880 => format!("{} h ago", mins / 60),
-        _ => when.format("%b %-d").to_string(),
-    }
-}
-
 /// `errors` (feeds that failed while others loaded) become a small note under the items.
-fn render(items: &[Item], errors: &[String], now: DateTime<Utc>) -> Output {
+fn render(items: &[Item], errors: &[String], now: DateTime<Utc>, lang: &str) -> Output {
     let blocks: Vec<(usize, String)> = items
         .iter()
         .map(|i| {
             let meta: Vec<String> =
-                i.duration.map(fmt_duration).into_iter().chain(i.when.map(|w| ago(now, w))).collect();
+                i.duration.map(fmt_duration).into_iter().chain(i.when.map(|w| ago(now, w, lang))).collect();
             let summary = i
                 .summary
                 .as_deref()
@@ -234,8 +230,10 @@ fn render(items: &[Item], errors: &[String], now: DateTime<Utc>) -> Output {
         balance(blocks, 3).iter().map(|c| format!("[{}]", c.concat())).collect::<Vec<_>>().join(", ")
     );
     for e in errors {
-        typst
-            .push_str(&format!("\n#text(size: 7pt, fill: muted, {})", text(&format!("Could not load: {e}"))));
+        typst.push_str(&format!(
+            "\n#text(size: 7pt, fill: muted, {})",
+            text(&tf(lang, "Could not load: {}", &[e]))
+        ));
     }
     let digest = items
         .iter()
@@ -330,9 +328,21 @@ mod tests {
         let long = "word ".repeat(100);
         let mut i =
             Item { show: "S".into(), title: "T".into(), when: None, duration: None, summary: Some(long) };
-        summarize(&mut i, None).await;
+        summarize(&mut i, None, "en").await;
         let s = i.summary.unwrap();
         assert!(s.ends_with('…') && s.chars().count() <= SUMMARY_CHARS + 1, "{s}");
+
+        let llm = crate::widgets::tests::RecordingLlm::default();
+        let mut i = Item {
+            show: "S".into(),
+            title: "T".into(),
+            when: None,
+            duration: None,
+            summary: Some("w ".repeat(200)),
+        };
+        summarize(&mut i, Some(&llm), "es").await;
+        assert_eq!(i.summary.as_deref(), Some("summary"));
+        assert!(llm.systems()[0].ends_with("Write in Spanish."), "{:?}", llm.systems());
     }
 
     #[test]
@@ -345,10 +355,21 @@ mod tests {
     fn renders_and_escapes() {
         let now = at("2026-12-19T12:00:00Z");
         let items = select(parse(PODCAST).unwrap(), now, Age::hours(24), 5);
-        let out = render(&items, &["https://x.example/rss: 404".into()], now);
+        let out = render(&items, &["https://x.example/rss: 404".into()], now, "en");
         assert!(out.typst.contains("kicker(\"The Example Hour\")"), "{}", out.typst);
         assert!(out.typst.contains("\"43 min · 7 h ago\""), "{}", out.typst);
         assert!(out.typst.contains("\"Could not load: https://x.example/rss: 404\""));
         assert!(out.digest.starts_with("- The Example Hour: Why bridges sing in the wind"));
+    }
+
+    #[test]
+    fn renders_in_spanish() {
+        let now = at("2026-12-19T12:00:00Z");
+        let items = select(parse(PODCAST).unwrap(), now, Age::hours(24), 5);
+        let out = render(&items, &["https://x.example/rss: 404".into()], now, "es");
+        assert!(out.typst.contains("\"43 min · hace 7 h\""), "{}", out.typst);
+        assert!(out.typst.contains("\"No se pudo cargar: https://x.example/rss: 404\""));
+        assert_eq!(ago(now, at("2026-12-01T12:00:00Z"), "es"), "1 dic");
+        assert_eq!(ago(now, at("2026-12-01T12:00:00Z"), "en"), "Dec 1");
     }
 }

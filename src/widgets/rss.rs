@@ -1,5 +1,6 @@
 use super::hackernews::{balance, truncate};
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use crate::i18n::{self, tf};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as Age, Utc};
@@ -62,7 +63,7 @@ impl Widget for Rss {
         if feeds.is_empty() {
             bail!("no items newer than {} hours", get_int(s, "max_age"));
         }
-        Ok(render(&feeds, summaries, &errors))
+        Ok(render(&feeds, summaries, &errors, ctx.lang))
     }
 }
 
@@ -193,21 +194,22 @@ pub fn select(
     feeds
 }
 
-fn ago(now: DateTime<Utc>, when: DateTime<Utc>) -> String {
+/// "12 min ago", "7 h ago", then the date. Also used by the podcasts widget.
+pub(super) fn ago(now: DateTime<Utc>, when: DateTime<Utc>, lang: &str) -> String {
     let mins = (now - when).num_minutes().max(0);
     match mins {
-        0..60 => format!("{mins} min ago"),
-        60..2880 => format!("{} h ago", mins / 60),
-        _ => when.format("%b %-d").to_string(),
+        0..60 => tf(lang, "{} min ago", &[&mins]),
+        60..2880 => tf(lang, "{} h ago", &[&(mins / 60)]),
+        _ => i18n::date(lang, when.naive_utc(), "%b %-d"),
     }
 }
 
-fn item(f: &Feed, i: usize, header: bool, summaries: bool, now: DateTime<Utc>) -> String {
+fn item(f: &Feed, i: usize, header: bool, summaries: bool, now: DateTime<Utc>, lang: &str) -> String {
     let it = &f.items[i];
     // Inside the item's unbreakable block, so a header never ends a column alone.
     let header = if header { format!("kicker({}); linebreak(); ", text(&f.title)) } else { String::new() };
     let meta = it.when.map_or(String::new(), |w| {
-        format!("h(0.4em); text(size: 7pt, fill: muted, {}); ", text(&ago(now, w)))
+        format!("h(0.4em); text(size: 7pt, fill: muted, {}); ", text(&ago(now, w, lang)))
     });
     let summary = match &it.summary {
         Some(s) if summaries => format!("parbreak(); text(size: 8.5pt, {}); ", text(s)),
@@ -221,7 +223,7 @@ fn item(f: &Feed, i: usize, header: bool, summaries: bool, now: DateTime<Utc>) -
 }
 
 /// `errors` (feeds that failed while others loaded) become a small note under the headlines.
-fn render(feeds: &[Feed], summaries: bool, errors: &[String]) -> Output {
+fn render(feeds: &[Feed], summaries: bool, errors: &[String], lang: &str) -> Output {
     let now = Utc::now();
     let items: Vec<(usize, (&Feed, usize))> = feeds
         .iter()
@@ -238,15 +240,17 @@ fn render(feeds: &[Feed], summaries: bool, errors: &[String]) -> Output {
                 .iter()
                 .enumerate()
                 // A feed's header goes above its first item and atop a column that continues it.
-                .map(|(row, &(f, i))| item(f, i, i == 0 || row == 0, summaries, now))
+                .map(|(row, &(f, i))| item(f, i, i == 0 || row == 0, summaries, now, lang))
                 .collect();
             format!("[{}]", blocks.concat())
         })
         .collect();
     let mut typst = format!("#grid(columns: (1fr, 1fr, 1fr), column-gutter: 1.2em, {})", columns.join(", "));
     for e in errors {
-        typst
-            .push_str(&format!("\n#text(size: 7pt, fill: muted, {})", text(&format!("Could not load: {e}"))));
+        typst.push_str(&format!(
+            "\n#text(size: 7pt, fill: muted, {})",
+            text(&tf(lang, "Could not load: {}", &[e]))
+        ));
     }
     let digest = feeds
         .iter()
@@ -352,11 +356,11 @@ mod tests {
 
     #[test]
     fn renders_feed_headers_and_escapes() {
-        let out = render(&[parse(ATOM).unwrap()], true, &["https://x.example/rss: 404".into()]);
+        let out = render(&[parse(ATOM).unwrap()], true, &["https://x.example/rss: 404".into()], "en");
         assert!(out.typst.contains("\"Could not load: https://x.example/rss: 404\""));
         assert!(out.typst.contains("kicker(\"Sample Tech Blog\")"), "{}", out.typst);
         assert!(out.typst.contains("Three ways"));
         assert!(out.digest.starts_with("Sample Tech Blog:\n- Vec<T> tips & tricks"));
-        assert!(!render(&[parse(ATOM).unwrap()], false, &[]).typst.contains("Three ways"));
+        assert!(!render(&[parse(ATOM).unwrap()], false, &[], "en").typst.contains("Three ways"));
     }
 }

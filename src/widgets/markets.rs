@@ -6,6 +6,7 @@
 //! Crypto data comes from the CoinGecko public API (no key needed, rate limited).
 
 use super::{Ctx, Field, FieldKind, Output, Widget, get_str, text};
+use crate::i18n::t;
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -51,7 +52,7 @@ impl Widget for Markets {
             bail!("{e:#}");
         }
         let sparkline = s.get("sparkline").and_then(|v| v.as_bool()).unwrap_or(true);
-        Ok(render(&rows, sparkline))
+        Ok(render(&rows, sparkline, ctx.lang))
     }
 }
 
@@ -292,7 +293,7 @@ fn sparkline(history: &[f64], w: f64, h: f64) -> String {
     )
 }
 
-fn render(rows: &[(String, Result<Quote>)], spark: bool) -> Output {
+fn render(rows: &[(String, Result<Quote>)], spark: bool, lang: &str) -> Output {
     let cols = if spark { "(1fr, auto, auto, auto)" } else { "(1fr, auto, auto)" };
     let table = |rows: &[(String, Result<Quote>)]| {
         let cells: Vec<String> = rows
@@ -318,8 +319,9 @@ fn render(rows: &[(String, Result<Quote>)], spark: bool) -> Output {
                 Err(_) => {
                     let n = if spark { 3 } else { 2 };
                     format!(
-                        "text(weight: \"bold\", {}), table.cell(colspan: {n}, text(size: 7.5pt, style: \"italic\", fill: muted, \"unavailable\"))",
-                        text(sym)
+                        "text(weight: \"bold\", {}), table.cell(colspan: {n}, text(size: 7.5pt, style: \"italic\", fill: muted, {}))",
+                        text(sym),
+                        text(t(lang, "unavailable"))
                     )
                 }
             })
@@ -337,7 +339,11 @@ fn render(rows: &[(String, Result<Quote>)], spark: bool) -> Output {
     } else {
         table(rows)
     };
-    let note = if spark { "v(0.2em); text(size: 6.5pt, fill: muted, \"Lines: last 30 days.\")" } else { "" };
+    let note = if spark {
+        format!("v(0.2em); text(size: 6.5pt, fill: muted, {})", text(t(lang, "Lines: last 30 days.")))
+    } else {
+        String::new()
+    };
     let typst = format!("#{{ set par(justify: false); {typst}; {note} }}");
     let digest = rows
         .iter()
@@ -442,11 +448,11 @@ mod tests {
             ("NOPE".to_string(), Err(anyhow::anyhow!("not found"))),
             ("AAPL".to_string(), Yahoo.parse(YAHOO, "AAPL", "usd")),
         ];
-        let out = render(&rows, true);
+        let out = render(&rows, true, "en");
         assert!(out.typst.contains("grid(columns: (1fr, 1fr)"));
         assert!(out.typst.contains("\"unavailable\""));
         assert!(out.digest.contains("S&P 500 7,301.33 USD (▲ 1.46%)"), "{}", out.digest);
         assert!(out.digest.contains("NOPE unavailable (not found)"));
-        assert!(!render(&rows[..1], false).typst.contains("curve"));
+        assert!(!render(&rows[..1], false, "en").typst.contains("curve"));
     }
 }

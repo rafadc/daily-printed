@@ -31,12 +31,12 @@ newspaper-style PDF and sends it to your CUPS printer.
   - *Weather by hours*: today's hourly temperature, chance of rain and conditions,
     min/max, sunrise and sunset, from [Open-Meteo](https://open-meteo.com) (no API key).
   - *Puzzles*: a daily Sudoku (one solution, easy/medium/hard) and a word search
-    (built-in English or Spanish words, or your own list), generated locally from the
+    (built-in words in the edition's language, or your own list), generated locally from the
     date, with yesterday's solutions in small print. No network.
   - *On this day*: events, births and deaths for today's date from Wikipedia's
     ["On this day" feed](https://api.wikimedia.org/wiki/Feed_API/Reference/On_this_day)
-    (language configurable, no API key), plus an optional quote of the day from a
-    small bundled list of public-domain quotes.
+    (in the edition's language when Wikipedia has that feed, else English; no API key),
+    plus an optional quote of the day from a small bundled list of public-domain quotes.
   - *Markets*: a watchlist of stocks, ETFs, indices (`AAPL, ^GSPC, VWCE.DE`) and
     cryptocurrencies (`crypto:bitcoin`) with last price, daily change and a 30-day
     sparkline. Stocks come from the Yahoo Finance chart endpoint (unofficial and
@@ -75,6 +75,10 @@ newspaper-style PDF and sends it to your CUPS printer.
     (line, destination, time; cancellations struck through), optionally only some
     lines, from the open [Transitous](https://transitous.org) API (no API key).
     Stops are found by name; times are shown in the server's time zone (`TZ`).
+- **One language for the whole edition** (English or Spanish, set under *Newspaper*):
+  dates, headings and labels, the text the agent writes, Wikipedia, place and stop
+  names, and the word search words. The settings page itself stays in English. See
+  [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language) to add a language.
 - **Optional agent**: Anthropic (Claude) or any OpenAI-compatible server
   (Ollama, llama.cpp, OpenAI…). Without one, everything works in plain mode.
 - **Reproducible PDFs**: rendered with an embedded [Typst](https://typst.app)

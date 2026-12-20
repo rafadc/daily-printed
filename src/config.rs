@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 #[serde(default)]
 pub struct Config {
     pub title: String,
+    /// BCP 47 code of the publication language (see `i18n::LANGUAGES`).
+    pub language: String,
     pub pages: u32,
     pub printer: Printer,
     pub schedule: Schedule,
@@ -62,6 +64,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             title: "The Daily Printed".into(),
+            language: "en".into(),
             pages: 1,
             printer: Printer::default(),
             schedule: Schedule::default(),
@@ -238,6 +241,24 @@ mod tests {
             std::fs::write(Config::path(dir.path()), old).unwrap();
             assert!(Config::load(dir.path()).unwrap().sections.is_empty(), "{old}");
         }
+    }
+
+    #[test]
+    fn old_configs_load_in_english_and_keep_loading_with_per_widget_languages() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = "title = \"Old\"\n[[sections]]\nwidget = \"puzzles\"\npage = 1\n[sections.settings]\n\
+                   language = \"es\"\n[[sections]]\nwidget = \"onthisday\"\npage = 1\n\
+                   [sections.settings]\nlanguage = \"de\"\n";
+        std::fs::write(Config::path(dir.path()), old).unwrap();
+        let cfg = Config::load(dir.path()).unwrap();
+        assert_eq!(cfg.language, "en");
+        for s in &cfg.sections {
+            let w = crate::widgets::find(&s.widget).unwrap();
+            let settings = crate::widgets::with_defaults(&w.fields(), &s.settings);
+            assert_eq!(crate::widgets::check(&w.fields(), &settings), Ok(()), "{}", s.widget);
+        }
+        std::fs::write(Config::path(dir.path()), "language = \"es\"\n").unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().language, "es");
     }
 
     #[test]

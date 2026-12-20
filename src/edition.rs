@@ -1,10 +1,10 @@
 //! Build today's edition (fetch every section, then the editorials, render) and print it.
 
 use crate::config::{Config, Printer};
-use crate::llm;
 use crate::render::{self, Edition, RenderedSection};
 use crate::widgets::editorial::{self, Digest};
 use crate::widgets::{self, Ctx};
+use crate::{i18n, llm};
 use anyhow::{Context, Result, bail};
 use futures::FutureExt;
 use futures::future::join_all;
@@ -21,7 +21,7 @@ pub async fn build(cfg: &Config) -> Result<Vec<u8>> {
         eprintln!("LLM disabled: {e:#}");
         None
     });
-    let ctx = Ctx { http: &http, llm: llm.as_deref() };
+    let ctx = Ctx { http: &http, llm: llm.as_deref(), lang: &cfg.language };
 
     // Editorials sum up the other sections, so they run once those are done.
     let layout = cfg.layout();
@@ -50,7 +50,8 @@ pub async fn build(cfg: &Config) -> Result<Vec<u8>> {
 
     let mut edition = Edition {
         title: cfg.title.clone(),
-        date: chrono::Local::now().format("%A, %-d %B %Y").to_string(),
+        date: i18n::date(&cfg.language, chrono::Local::now().naive_local(), "%A, %-d %B %Y"),
+        lang: cfg.language.clone(),
         color: cfg.printer.color,
         pages: pages.into_iter().map(|p| p.into_iter().flatten().map(|(s, _)| s).collect()).collect(),
     };
@@ -70,10 +71,12 @@ async fn section(
         return (RenderedSection { title: s.widget.clone(), body }, None);
     };
     let settings = widgets::with_defaults(&w.fields(), &s.settings);
+    // Default titles are English; a title of the user's own is left as written.
     let title = match widgets::get_str(&settings, "title") {
-        "" => w.name().to_string(),
-        t => t.to_string(),
+        "" => w.name(),
+        t => t,
     };
+    let title = i18n::t(ctx.lang, title).to_string();
     if let Err(e) = widgets::check(&w.fields(), &settings) {
         return (RenderedSection { title, body: Err(e) }, None);
     }
@@ -86,8 +89,8 @@ async fn section(
     let body = match tokio::time::timeout(Duration::from_secs(180), fetch).await {
         Ok(Ok(Ok(out))) => return (RenderedSection { title, body: Ok(out.typst) }, Some(out.digest)),
         Ok(Ok(Err(e))) => format!("{e:#}"),
-        Ok(Err(_)) => "the widget crashed".into(),
-        Err(_) => "timed out".into(),
+        Ok(Err(_)) => i18n::t(ctx.lang, "the widget crashed").into(),
+        Err(_) => i18n::t(ctx.lang, "timed out").into(),
     };
     eprintln!("section {}: {body}", w.id());
     (RenderedSection { title, body: Err(body) }, None)
@@ -152,7 +155,7 @@ mod tests {
     #[tokio::test]
     async fn failing_widget_yields_edition_with_error_note() {
         let http = reqwest::Client::new();
-        let ctx = Ctx { http: &http, llm: None };
+        let ctx = Ctx { http: &http, llm: None, lang: "en" };
         let mut s = Section { widget: "weather".into(), page: 1, settings: Default::default() };
         s.settings.insert("units".into(), "kelvin".into());
         let (bad_settings, digest) = section(&s, &ctx, 1, &[]).await; // fails before any network call
@@ -164,6 +167,7 @@ mod tests {
         let mut ed = Edition {
             title: "Test".into(),
             date: "today".into(),
+            lang: "en".into(),
             color: false,
             pages: vec![vec![bad_settings, broken_typst, fine]],
         };

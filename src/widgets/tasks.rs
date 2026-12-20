@@ -1,4 +1,5 @@
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use crate::i18n::{self, t, tf};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::NaiveDate;
@@ -63,7 +64,7 @@ impl Widget for Tasks {
         let mut tasks = source.tasks(ctx.http, filter, with_projects).await?;
         sort(&mut tasks);
         let max = get_int(s, "max").clamp(1, 50) as usize;
-        Ok(render(&tasks, max, chrono::Local::now().date_naive()))
+        Ok(render(&tasks, max, chrono::Local::now().date_naive(), ctx.lang))
     }
 }
 
@@ -159,23 +160,23 @@ fn sort(tasks: &mut [Task]) {
     });
 }
 
-fn render(tasks: &[Task], max: usize, today: NaiveDate) -> Output {
+fn render(tasks: &[Task], max: usize, today: NaiveDate, lang: &str) -> Output {
     if tasks.is_empty() {
         return Output {
-            typst: format!("#text(style: \"italic\", {})", text("Nothing due. Enjoy the day.")),
+            typst: format!("#text(style: \"italic\", {})", text(t(lang, "Nothing due. Enjoy the day."))),
             digest: "Tasks: nothing due today.".into(),
         };
     }
     let overdue = tasks.iter().filter(|t| t.due.as_ref().is_some_and(|d| d.0 < today)).count();
-    let mut summary = format!("{} {}", tasks.len(), if tasks.len() == 1 { "task" } else { "tasks" });
+    let mut summary = tf(lang, if tasks.len() == 1 { "{} task" } else { "{} tasks" }, &[&tasks.len()]);
     if overdue > 0 {
-        summary += &format!(" · {overdue} overdue");
+        summary += &tf(lang, " · {} overdue", &[&overdue]);
     }
-    let mut items: Vec<String> = tasks.iter().take(max).map(|t| item(t, today)).collect();
+    let mut items: Vec<String> = tasks.iter().take(max).map(|t| item(t, today, lang)).collect();
     if let n @ 1.. = tasks.len().saturating_sub(max) {
         items.push(format!(
             "#text(size: 8pt, fill: muted, style: \"italic\", {})\n",
-            text(&format!("…and {n} more"))
+            text(&tf(lang, "…and {} more", &[&n]))
         ));
     }
     // Two columns once the list is long; a grid, since Typst columns don't balance.
@@ -198,17 +199,21 @@ fn render(tasks: &[Task], max: usize, today: NaiveDate) -> Output {
 }
 
 /// One checklist line: an empty box to tick with a pen, the task, and a small meta line.
-fn item(t: &Task, today: NaiveDate) -> String {
+fn item(t: &Task, today: NaiveDate, lang: &str) -> String {
     let mut meta: Vec<String> = vec![];
     let mut late = String::new();
     if let Some((date, time)) = &t.due {
         if *date < today {
             late = format!(
                 "text(weight: \"bold\", fill: accent, {}); ",
-                text(&format!("Overdue · {}", date.format("%-d %b")))
+                text(&tf(
+                    lang,
+                    "Overdue · {}",
+                    &[&i18n::date(lang, date.and_time(Default::default()), "%-d %b")]
+                ))
             );
         } else if *date > today {
-            meta.push(date.format("%a %-d %b").to_string());
+            meta.push(i18n::date(lang, date.and_time(Default::default()), "%a %-d %b"));
         }
         if let Some(time) = time {
             meta.push(time.clone());
@@ -296,7 +301,7 @@ mod tests {
 
     #[test]
     fn renders_checkboxes_overdue_and_more() {
-        let out = render(&parsed(), 3, today());
+        let out = render(&parsed(), 3, today(), "en");
         assert_eq!(out.typst.matches("stroke: 0.7pt + black").count(), 3);
         assert!(out.typst.contains("5 tasks · 1 overdue"), "{}", out.typst);
         assert!(out.typst.contains("Overdue · 10 Mar"));
@@ -307,7 +312,14 @@ mod tests {
 
     #[test]
     fn empty_list_is_not_an_error() {
-        assert!(render(&[], 10, today()).typst.contains("Nothing due"));
+        assert!(render(&[], 10, today(), "en").typst.contains("Nothing due"));
+        assert!(render(&[], 10, today(), "es").typst.contains("Nada pendiente"));
+        let out = render(&parsed(), 3, today(), "es");
+        assert!(
+            out.typst.contains("5 tareas · 1 con retraso") && out.typst.contains("Con retraso · 10 mar"),
+            "{}",
+            out.typst
+        );
     }
 
     #[test]

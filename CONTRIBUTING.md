@@ -87,9 +87,22 @@ Guidelines:
 - In the Typst snippet you can use `accent` (red in color mode, black in B&W),
   `muted` (grey), `kicker(..)`, `columns(..)`, `table(..)` and anything else in Typst.
   Keep it readable in black & white.
+- The edition has one language, `ctx.lang` (a BCP 47 code). Pass every fixed text you
+  print through `i18n::t(ctx.lang, "English text")` (or `i18n::tf` with `{}` arguments,
+  `i18n::date` for dates) and add its translation to the tables in `src/i18n.rs`;
+  missing ones fall back to English. Append `i18n::write_in(ctx.lang)` to LLM system
+  prompts, and ask APIs for that language when they take one. Don't add a per-widget
+  language setting.
 - Add a test with a fixture for any parsing logic.
 - Put the most important item on the first line of `digest`: without an LLM the
   editorial prints that line as the section's headline.
+
+### Adding a language
+
+Add one `Language` entry (code, English name, table) to `LANGUAGES` in
+`src/i18n.rs`. Its table maps the English text of every fixed string to the
+translation, including the weekday and month names and the date patterns; anything
+missing falls back to English. The new language then shows up in the settings.
 
 ### Credentials
 
