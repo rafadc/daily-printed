@@ -22,15 +22,17 @@ base_url = ""           # openai only; empty = http://localhost:11434/v1
 [[sections]]
 widget = "editorial"
 page = 1
+size = "third"          # share of the page: "quarter", "third", "half" or "full"; leave out for the widget default
+width = "full"          # "full" page width or "half" (one of two columns)
 [sections.settings]
 title = "From the editor"
-length = "short"        # "short", "medium" or "long" (LLM only)
 tone = "neutral"        # "neutral", "witty" or "serious" (LLM only)
 scope = "all pages"     # "all pages" or "this page"
 
 [[sections]]
 widget = "hackernews"
 page = 1
+size = "half"
 [sections.settings]
 title = "Hacker News"
 count = 8

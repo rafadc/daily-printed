@@ -5,8 +5,9 @@
 //! [`Provider`] so another source can replace it without touching the rest of the widget.
 //! Crypto data comes from the CoinGecko public API (no key needed, rate limited).
 
-use super::{Ctx, Field, FieldKind, Output, Widget, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_n, get_str, text};
 use crate::i18n::t;
+use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -25,6 +26,9 @@ impl Widget for Markets {
     }
     fn name(&self) -> &'static str {
         "Markets"
+    }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Quarter, Width::Full)
     }
     fn fields(&self) -> Vec<Field> {
         vec![
@@ -52,7 +56,7 @@ impl Widget for Markets {
             bail!("{e:#}");
         }
         let sparkline = s.get("sparkline").and_then(|v| v.as_bool()).unwrap_or(true);
-        Ok(render(&rows, sparkline, ctx.lang))
+        Ok(render(&rows, sparkline, ctx.room.columns(2) > 1, ctx.lang))
     }
 }
 
@@ -293,10 +297,10 @@ fn sparkline(history: &[f64], w: f64, h: f64) -> String {
     )
 }
 
-fn render(rows: &[(String, Result<Quote>)], spark: bool, lang: &str) -> Output {
+/// As many rows as fit, in two side-by-side tables when `two` (newspaper columns).
+fn render(rows: &[(String, Result<Quote>)], spark: bool, two: bool, lang: &str) -> Output {
     let cols = if spark { "(1fr, auto, auto, auto)" } else { "(1fr, auto, auto)" };
-    let table = |rows: &[(String, Result<Quote>)]| {
-        let cells: Vec<String> = rows
+    let cells: Vec<String> = rows
             .iter()
             .map(|(sym, q)| match q {
                 Ok(q) => {
@@ -325,26 +329,26 @@ fn render(rows: &[(String, Result<Quote>)], spark: bool, lang: &str) -> Output {
                     )
                 }
             })
+            .map(|c| format!("({c},)"))
             .collect();
-        format!(
-            "table(columns: {cols}, stroke: (x, y) => (bottom: 0.4pt + muted), inset: (x: 3pt, y: 4pt), \
-             align: (x, y) => if x == 0 {{ left + horizon }} else {{ right + horizon }},\n{})",
-            cells.join(",\n")
-        )
-    };
-    // Two side-by-side tables keep the section short and match the newspaper columns.
-    let typst = if rows.len() >= 4 {
-        let (a, b) = rows.split_at(rows.len().div_ceil(2));
-        format!("grid(columns: (1fr, 1fr), column-gutter: 1.4em, {}, {})", table(a), table(b))
-    } else {
-        table(rows)
-    };
+    let mrows = if cells.is_empty() { "()".to_string() } else { format!("({},)", cells.join(",\n")) };
     let note = if spark {
         format!("v(0.2em); text(size: 6.5pt, fill: muted, {})", text(t(lang, "Lines: last 30 days.")))
     } else {
         String::new()
     };
-    let typst = format!("#{{ set par(justify: false); {typst}; {note} }}");
+    let build = if two && rows.len() >= 4 {
+        "{ let h = calc.quo(k + 1, 2); grid(columns: (1fr, 1fr), column-gutter: 1.4em, \
+         mtable(mrows.slice(0, h)), mtable(mrows.slice(h, k))) }"
+    } else {
+        "mtable(mrows.slice(0, k))"
+    };
+    let typst = format!(
+        "#set par(justify: false)\n#let mrows = {mrows}\n\
+         #let mtable(rs) = table(columns: {cols}, stroke: (x, y) => (bottom: 0.4pt + muted), inset: (x: 3pt, y: 4pt), \
+         align: (x, y) => if x == 0 {{ left + horizon }} else {{ right + horizon }}, ..rs.flatten())\n{}",
+        fit_n(rows.len(), rows.len(), &format!("{{ {build}; {note} }}"))
+    );
     let digest = rows
         .iter()
         .map(|(sym, q)| match q {
@@ -354,6 +358,35 @@ fn render(rows: &[(String, Result<Quote>)], spark: bool, lang: &str) -> Output {
         .collect::<Vec<_>>()
         .join("; ");
     Output { typst, digest: format!("Markets: {digest}") }
+}
+
+#[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let rows: Vec<(String, Result<Quote>)> = (0..120)
+        .map(|i| {
+            let q = Quote {
+                name: format!("Company {i} {}", super::long(8)),
+                price: 1234.5,
+                change: Some(-1.2),
+                currency: "USD".into(),
+                history: (0..30).map(f64::from).collect(),
+            };
+            (format!("T{i}"), if i % 7 == 0 { Err(anyhow::anyhow!("down")) } else { Ok(q) })
+        })
+        .collect();
+    render(&rows, true, room.columns(2) > 1, "en").typst
+}
+
+/// The recorded quotes, for the sample issue in `docs/`.
+#[cfg(test)]
+pub(crate) fn sample(room: &crate::slot::Room) -> String {
+    let yahoo = include_str!("../../tests/fixtures/markets-yahoo.json");
+    let gecko = include_str!("../../tests/fixtures/markets-coingecko.json");
+    let rows = vec![
+        ("^GSPC".to_string(), Yahoo.parse(yahoo, "^GSPC", "usd")),
+        ("bitcoin".to_string(), CoinGecko.parse(gecko, "bitcoin", "eur")),
+    ];
+    render(&rows, true, room.columns(2) > 1, "en").typst
 }
 
 #[cfg(test)]
@@ -448,11 +481,11 @@ mod tests {
             ("NOPE".to_string(), Err(anyhow::anyhow!("not found"))),
             ("AAPL".to_string(), Yahoo.parse(YAHOO, "AAPL", "usd")),
         ];
-        let out = render(&rows, true, "en");
+        let out = render(&rows, true, true, "en");
         assert!(out.typst.contains("grid(columns: (1fr, 1fr)"));
         assert!(out.typst.contains("\"unavailable\""));
         assert!(out.digest.contains("S&P 500 7,301.33 USD (▲ 1.46%)"), "{}", out.digest);
         assert!(out.digest.contains("NOPE unavailable (not found)"));
-        assert!(!render(&rows[..1], false, "en").typst.contains("curve"));
+        assert!(!render(&rows[..1], false, true, "en").typst.contains("curve"));
     }
 }

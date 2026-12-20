@@ -4,9 +4,10 @@
 //! widget never marks anything as read or changes any flag.
 
 use super::hackernews::truncate;
-use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_int, get_str, text};
 use crate::i18n::{self, t, tf};
 use crate::llm::Llm;
+use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Local, TimeDelta, Utc};
@@ -31,6 +32,9 @@ impl Widget for Email {
     }
     fn name(&self) -> &'static str {
         "Email digest"
+    }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Third, Width::Full)
     }
     fn fields(&self) -> Vec<Field> {
         vec![
@@ -59,9 +63,11 @@ impl Widget for Email {
         let mails = tokio::time::timeout(SESSION_TIMEOUT, connect_and_fetch(host, port, tls, &q))
             .await
             .context("the mail server took too long")??;
-        let summaries =
-            futures::future::join_all(mails.iter().map(|m| summarize(m, ctx.llm, ctx.lang))).await;
-        Ok(render(&q, &mails, &summaries, Local::now(), ctx.lang))
+        // Only summarize the messages the section can show; the rest is "…and N more".
+        let cols = ctx.room.columns(2);
+        let shown = mails.iter().take(ctx.room.items(5, cols));
+        let summaries = futures::future::join_all(shown.map(|m| summarize(m, ctx.llm, ctx.lang))).await;
+        Ok(render(&q, &mails, &summaries, cols, Local::now(), ctx.lang))
     }
 }
 
@@ -349,7 +355,15 @@ fn when(received: DateTime<Utc>, now: DateTime<Local>, lang: &str) -> String {
     }
 }
 
-fn render(q: &Query, mails: &[Mail], summaries: &[String], now: DateTime<Local>, lang: &str) -> Output {
+/// The messages that have a summary, as many as fit down `cols` columns; all `mails` are counted.
+fn render(
+    q: &Query,
+    mails: &[Mail],
+    summaries: &[String],
+    cols: usize,
+    now: DateTime<Local>,
+    lang: &str,
+) -> Output {
     let what = q.describe(lang);
     if mails.is_empty() {
         return Output {
@@ -367,10 +381,10 @@ fn render(q: &Query, mails: &[Mail], summaries: &[String], now: DateTime<Local>,
             let summary =
                 if sum.is_empty() { String::new() } else { format!("text(size: 8.5pt, {})", text(sum)) };
             format!(
-                "#block(breakable: false, below: 0.9em, {{ set par(spacing: 0.4em, justify: false); \
+                "block({{ set par(spacing: 0.4em, justify: false); \
                  grid(columns: (1fr, auto), column-gutter: 0.6em, \
                  text(size: 8pt, weight: \"bold\", fill: accent, {}), text(size: 7.5pt, fill: muted, {})); \
-                 par(text(size: 10pt, weight: \"bold\", hyphenate: false, {})); {summary} }})\n",
+                 par(text(size: 10pt, weight: \"bold\", hyphenate: false, {})); {summary} }})",
                 text(if m.from == UNKNOWN_SENDER { t(lang, UNKNOWN_SENDER) } else { &m.from }),
                 text(&when(m.received, now, lang)),
                 text(if m.subject == NO_SUBJECT { t(lang, NO_SUBJECT) } else { &m.subject }),
@@ -381,19 +395,36 @@ fn render(q: &Query, mails: &[Mail], summaries: &[String], now: DateTime<Local>,
         1 => tf(lang, "1 {} message in {}", &[&what, &q.folder]),
         n => tf(lang, "{} {} messages in {}", &[&n, &what, &q.folder]),
     };
-    // Typst columns don't balance, so split the list in two halves (newest on the left).
-    let (left, right) = blocks.split_at(blocks.len().div_ceil(2));
-    let typst = format!(
-        "#kicker({})\n\n#grid(columns: (1fr, 1fr), column-gutter: 1.2em, [\n{}], [\n{}])",
-        text(&count),
-        left.concat(),
-        right.concat()
-    );
+    let typst = fit_with(&blocks, cols, mails.len(), &format!("head: kicker({})", text(&count)));
     let digest = std::iter::once(format!("Email, {count}:"))
         .chain(mails.iter().zip(summaries).map(|(m, s)| format!("- {} — {}: {s}", m.from, m.subject)))
         .collect::<Vec<_>>()
         .join("\n");
     Output { typst, digest }
+}
+
+#[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let now = Utc::now();
+    let q = Query {
+        user: "u".into(),
+        password: "p".into(),
+        folder: "INBOX".into(),
+        filter: "unread".into(),
+        hours: 24,
+        max: 200,
+        now,
+    };
+    let mails: Vec<Mail> = (0..200)
+        .map(|i| Mail {
+            from: format!("Sender {i} {}", super::long(10)),
+            subject: super::long(40),
+            received: now,
+            body: String::new(),
+        })
+        .collect();
+    let summaries: Vec<String> = mails.iter().map(|_| super::long(80)).collect();
+    render(&q, &mails, &summaries, room.columns(2), Local::now(), "en").typst
 }
 
 #[cfg(test)]
@@ -575,13 +606,13 @@ mod tests {
             received: now(),
             body: String::new(),
         };
-        let out = render(&q, &[mail], &["sum".into()], local, "en");
+        let out = render(&q, &[mail], &["sum".into()], 2, local, "en");
         assert!(out.typst.contains(r#""*bold* \"quote\"""#), "{}", out.typst);
         assert!(out.typst.contains("\"1 unread message in INBOX\""));
         assert!(out.digest.contains("#Ana — *bold*"));
-        let out = render(&q, &[], &[], local, "en");
+        let out = render(&q, &[], &[], 2, local, "en");
         assert!(out.typst.contains("No unread messages in INBOX."));
-        let out = render(&q, &[], &[], local, "es");
+        let out = render(&q, &[], &[], 2, local, "es");
         assert!(out.typst.contains("No hay mensajes sin leer en INBOX."), "{}", out.typst);
     }
 

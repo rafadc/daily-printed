@@ -4,6 +4,7 @@
 
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
 use crate::i18n::{t, tf};
+use crate::slot::{Room, Size, Slot, Width};
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use chrono::{Days, NaiveDate};
@@ -19,6 +20,9 @@ impl Widget for Puzzles {
     }
     fn name(&self) -> &'static str {
         "Puzzles"
+    }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Half, Width::Full)
     }
     fn fields(&self) -> Vec<Field> {
         vec![
@@ -38,7 +42,7 @@ impl Widget for Puzzles {
     }
 
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
-        build(s, chrono::Local::now().date_naive(), ctx.lang)
+        build(s, chrono::Local::now().date_naive(), &ctx.room, ctx.lang)
     }
 }
 
@@ -46,9 +50,35 @@ fn flag(s: &toml::Table, key: &str) -> bool {
     s.get(key).and_then(|v| v.as_bool()).unwrap_or(true)
 }
 
-/// The whole section for `date`, built-in words in the publication language. Pure, so tests can
-/// pin the date.
-pub fn build(s: &toml::Table, date: NaiveDate, lang: &str) -> Result<Output> {
+/// Cell sizes in mm for the sudoku and the word search (0 = left out) and whether yesterday's
+/// solutions fit, so the puzzles fill `room` without leaving it. A word search that would get too
+/// small next to the sudoku is left out.
+fn cells(room: &Room, sudoku: bool, words: Option<(usize, usize)>, solutions: bool) -> (f64, f64, bool) {
+    let solutions = solutions && room.height_mm >= 110.0;
+    let h = room.height_mm - if solutions { 38.0 } else { 0.0 } - 7.0; // kicker line
+    let w = room.width_mm;
+    // Word search: n×n letters plus its word list, three words a row.
+    let ws = |n: usize, list: usize, w: f64| {
+        let list_h = list.div_ceil(3) as f64 * 4.6 + 2.0;
+        (w / n as f64).min((h - list_h) / n as f64).clamp(1.0, 5.8)
+    };
+    let su = |w: f64| (w / 9.0).min(h / 9.0).clamp(1.0, 7.2);
+    match (sudoku, words) {
+        (true, Some((n, list))) => {
+            // Side by side: the sudoku gets 9 parts of the width, the word search 0.8 n.
+            let part = (w - 8.0) / (9.0 + 0.8 * n as f64);
+            let (s, c) = (su(part * 9.0), ws(n, list, part * 0.8 * n as f64));
+            if c < 3.2 { (su(w), 0.0, solutions) } else { (s, c, solutions) }
+        }
+        (true, None) => (su(w), 0.0, solutions),
+        (false, Some((n, list))) => (0.0, ws(n, list, w), solutions),
+        (false, None) => (0.0, 0.0, false),
+    }
+}
+
+/// The whole section for `date`, built-in words in the publication language, sized to `room`.
+/// Pure, so tests can pin the date.
+pub fn build(s: &toml::Table, date: NaiveDate, room: &Room, lang: &str) -> Result<Output> {
     let words_lang = crate::i18n::language(lang).code;
     let (want_sudoku, want_words) = (flag(s, "sudoku"), flag(s, "wordsearch"));
     if !want_sudoku && !want_words {
@@ -65,31 +95,39 @@ pub fn build(s: &toml::Table, date: NaiveDate, lang: &str) -> Result<Output> {
     let mut today = vec![];
     let mut answers = vec![];
     let mut digest = vec![];
-    let yesterday = date.checked_sub_days(Days::new(1)).filter(|_| flag(s, "solutions"));
+    let ws_today = if want_words { Some(make_words(date)) } else { None };
+    if ws_today.as_ref().is_some_and(|ws| ws.words.is_empty()) {
+        bail!("no usable words: use words of 3 to {size} letters");
+    }
+    let (su_cell, ws_cell, solutions) =
+        cells(room, want_sudoku, ws_today.as_ref().map(|ws| (size, ws.words.len())), flag(s, "solutions"));
+    let yesterday = date.checked_sub_days(Days::new(1)).filter(|_| solutions);
     if want_sudoku {
         let (puzzle, _) = sudoku(date, difficulty);
         today.push(format!(
             "[#kicker({}) #v(0.2em) #{}]",
             text(&tf(lang, "Sudoku · {}", &[&t(lang, difficulty)])),
-            sudoku_typst(&puzzle, "0.72cm", "13pt")
+            sudoku_typst(&puzzle, &format!("{su_cell:.2}mm"), &format!("{:.1}pt", su_cell * 1.8))
         ));
         digest.push(format!("a {difficulty} sudoku"));
         if let Some(y) = yesterday {
             answers.push(sudoku_typst(&sudoku(y, difficulty).1, "0.3cm", "6pt"));
         }
     }
-    if want_words {
-        let ws = make_words(date);
-        if ws.words.is_empty() {
-            bail!("no usable words: use words of 3 to {size} letters");
-        }
+    if let Some(ws) = ws_today.filter(|_| ws_cell > 0.0) {
         let list = ws.words.iter().map(|w| text(w)).collect::<Vec<_>>().join(", ");
         today.push(format!(
             "[#kicker({}) #v(0.2em) #{} #v(0.3em) \
              #grid(columns: (1fr, 1fr, 1fr), row-gutter: 0.45em, column-gutter: 0.6em, \
              ..({list},).map(w => text(size: 8.5pt, tracking: 0.05em, w)))]",
             text(t(lang, "Word search")),
-            letters_typst(&ws.grid, size, None, "0.58cm", "10pt"),
+            letters_typst(
+                &ws.grid,
+                size,
+                None,
+                &format!("{ws_cell:.2}mm"),
+                &format!("{:.1}pt", ws_cell * 1.72)
+            ),
         ));
         digest.push(format!("a word search hiding {} words", ws.words.len()));
         if let Some(y) = yesterday {
@@ -394,6 +432,14 @@ pub fn word_search(date: NaiveDate, label: &str, n: usize, list: &[&str], filler
 }
 
 #[cfg(test)]
+pub(crate) fn oversized(room: &Room) -> String {
+    let fields = Puzzles.fields();
+    let mut s = super::with_defaults(&fields, &toml::Table::new());
+    s.insert("size".into(), 15.into());
+    build(&s, NaiveDate::from_ymd_opt(2026, 12, 20).unwrap(), room, "en").unwrap().typst
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -489,40 +535,61 @@ mod tests {
 
     #[test]
     fn section_renders_to_pdf_with_solutions() {
-        let out = build(&settings(&[]), day(), "en").unwrap();
+        let out = build(&settings(&[]), day(), &super::super::full_room(), "en").unwrap();
         assert!(out.typst.contains("Yesterday's solutions"));
         assert!(
             out.typst.contains("#table(") && out.typst.contains("#block("),
             "puzzles must be code, not text"
         );
         assert!(out.digest.contains("sudoku") && out.digest.contains("word search"));
-        let src = format!("#let accent = black\n#let muted = luma(90)\n#let kicker(b) = b\n{}", out.typst);
+        let src = crate::render::source(&crate::render::sample(&out.typst, Slot::PAGE));
         assert!(crate::render::pdf(src).unwrap().starts_with(b"%PDF"));
+        // A small slot gets smaller puzzles and no solutions; a narrow one drops the word search.
+        let small =
+            build(&settings(&[]), day(), &Room::new(Slot::new(Size::Third, Width::Full), 2), "en").unwrap();
+        assert!(!small.typst.contains("Yesterday's solutions") && small.typst.contains("Word search"));
+        let narrow =
+            build(&settings(&[]), day(), &Room::new(Slot::new(Size::Quarter, Width::Half), 1), "en").unwrap();
+        assert!(!narrow.typst.contains("Word search") && narrow.typst.contains("Sudoku"), "{}", narrow.typst);
     }
 
     #[test]
     fn spanish_issue_hides_spanish_words() {
         // An old per-section language key is ignored: the publication language decides.
         let s = settings(&[("language", "en".into())]);
-        let out = build(&s, day(), "es").unwrap();
+        let out = build(&s, day(), &super::super::full_room(), "es").unwrap();
         assert!(out.typst.contains("Sopa de letras") && out.typst.contains("Sudoku · media"));
         assert!(out.typst.contains("Soluciones de ayer"));
         let es = word_search(day(), "es", 12, builtin("es"), ALPHABET_ES);
         for w in &es.words {
             assert!(out.typst.contains(&format!("\"{w}\"")), "{w} in {}", out.typst);
         }
-        assert!(!build(&s, day(), "en").unwrap().typst.contains("Sopa"));
+        assert!(!build(&s, day(), &super::super::full_room(), "en").unwrap().typst.contains("Sopa"));
     }
 
     #[test]
     fn options_change_the_section() {
-        let only =
-            build(&settings(&[("wordsearch", false.into()), ("solutions", false.into())]), day(), "en")
-                .unwrap();
+        let only = build(
+            &settings(&[("wordsearch", false.into()), ("solutions", false.into())]),
+            day(),
+            &super::super::full_room(),
+            "en",
+        )
+        .unwrap();
         assert!(!only.typst.contains("Word search") && !only.typst.contains("Yesterday"));
-        let none = build(&settings(&[("wordsearch", false.into()), ("sudoku", false.into())]), day(), "en");
+        let none = build(
+            &settings(&[("wordsearch", false.into()), ("sudoku", false.into())]),
+            day(),
+            &super::super::full_room(),
+            "en",
+        );
         assert!(none.err().unwrap().to_string().contains("no puzzle selected"));
-        let bad = build(&settings(&[("sudoku", false.into()), ("words", "a, bb, 1234".into())]), day(), "en");
+        let bad = build(
+            &settings(&[("sudoku", false.into()), ("words", "a, bb, 1234".into())]),
+            day(),
+            &super::super::full_room(),
+            "en",
+        );
         assert!(bad.err().unwrap().to_string().contains("no usable words"));
         let mut s = settings(&[]);
         s.insert("difficulty".into(), "impossible".into());

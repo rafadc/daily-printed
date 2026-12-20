@@ -1,6 +1,7 @@
-use super::{Ctx, Field, FieldKind, Output, Widget, get_int, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit, get_int, text};
 use crate::i18n::{self, tf};
 use crate::llm::Llm;
+use crate::slot::{Size, Slot, Width};
 use anyhow::Result;
 use async_trait::async_trait;
 use scraper::{Html, Selector};
@@ -37,6 +38,9 @@ impl Widget for HackerNews {
     fn name(&self) -> &'static str {
         "Hacker News"
     }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Half, Width::Full)
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::new("title", "Section title", FieldKind::Text, "Hacker News"),
@@ -46,8 +50,11 @@ impl Widget for HackerNews {
     }
 
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
-        let count = get_int(s, "count").clamp(1, 30) as usize;
         let summaries = s.get("summaries").and_then(|v| v.as_bool()).unwrap_or(true);
+        // Don't fetch (and summarize) more than the section can show.
+        let cols = ctx.room.columns(3);
+        let room = ctx.room.items(if summaries { 7 } else { 3 }, cols);
+        let count = (get_int(s, "count").clamp(1, 30) as usize).min(room);
         let ids: Vec<u64> =
             ctx.http.get(format!("{API}/topstories.json")).send().await?.error_for_status()?.json().await?;
         let stories =
@@ -56,7 +63,7 @@ impl Widget for HackerNews {
         if stories.is_empty() {
             anyhow::bail!("could not load any story");
         }
-        Ok(render(&stories, ctx.lang))
+        Ok(render(&stories, cols, ctx.lang))
     }
 }
 
@@ -189,8 +196,8 @@ pub(super) fn truncate(s: &str, max: usize) -> String {
     format!("{word}…")
 }
 
-fn render(stories: &[Story], lang: &str) -> Output {
-    let blocks: Vec<(usize, String)> = stories
+fn render(stories: &[Story], cols: usize, lang: &str) -> Output {
+    let blocks: Vec<String> = stories
         .iter()
         .enumerate()
         .map(|(i, s)| {
@@ -198,20 +205,16 @@ fn render(stories: &[Story], lang: &str) -> Output {
             let meta = tf(lang, "{} · {} points · {} comments", &[&s.domain, &s.points, &s.comments]);
             let summary =
                 s.summary.as_deref().map_or(String::new(), |sum| format!("parbreak(); {}", text(sum)));
-            let block = format!(
-                "#block(breakable: false, below: 1em, {{ set par(spacing: 0.3em); \
+            format!(
+                "block({{ set par(spacing: 0.3em); \
                  par(justify: false, text(size: {size}, weight: \"bold\", hyphenate: false, {})); \
-                 text(size: 7.5pt, fill: muted, {}); {summary} }})\n",
+                 text(size: 7.5pt, fill: muted, {}); {summary} }})",
                 text(&s.title),
                 text(&meta)
-            );
-            (s.title.len() * 2 + s.summary.as_ref().map_or(0, String::len) + 60, block)
+            )
         })
         .collect();
-    let typst = format!(
-        "#grid(columns: (1fr, 1fr, 1fr), column-gutter: 1.2em, {})",
-        balance(blocks, 3).iter().map(|c| format!("[{}]", c.concat())).collect::<Vec<_>>().join(", ")
-    );
+    let typst = fit(&blocks, cols, blocks.len());
     let digest = stories
         .iter()
         .map(|s| match &s.summary {
@@ -223,21 +226,105 @@ fn render(stories: &[Story], lang: &str) -> Output {
     Output { typst, digest }
 }
 
-/// Split weighted items into `n` columns of similar weight, keeping reading order.
-/// ponytail: greedy by estimated text length; Typst has no balanced columns.
-pub(super) fn balance<T>(items: Vec<(usize, T)>, n: usize) -> Vec<Vec<T>> {
-    let total: usize = items.iter().map(|(w, _)| w).sum();
-    let mut cols: Vec<Vec<T>> = (0..n).map(|_| vec![]).collect();
-    let (mut col, mut acc) = (0, 0);
-    for (w, item) in items {
-        // Move on once this column is full, if the item fits better in the next one.
-        if col + 1 < n && acc > 0 && acc + w / 2 > total * (col + 1) / n {
-            col += 1;
-        }
-        acc += w;
-        cols[col].push(item);
-    }
-    cols
+#[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let stories: Vec<Story> = (0..120)
+        .map(|i| Story {
+            title: super::long(30),
+            domain: "example.com".into(),
+            points: i,
+            comments: i,
+            summary: Some(super::long(120)),
+        })
+        .collect();
+    render(&stories, room.columns(3), "en").typst
+}
+
+/// Made-up stories for the sample issue in `docs/`.
+#[cfg(test)]
+pub(crate) fn sample(room: &crate::slot::Room) -> String {
+    let s = |title: &str, domain: &str, points, summary: &str| Story {
+        title: title.into(),
+        domain: domain.into(),
+        points,
+        comments: points / 3,
+        summary: Some(summary.into()),
+    };
+    let stories = [
+        s(
+            "A tiny printer driver in 500 lines",
+            "example.com",
+            412,
+            "A hobbyist rewrites the driver for an old laser printer from scratch and explains every escape code along the way. The result fits on a single screen and prints faster than the vendor's.",
+        ),
+        s(
+            "Show HN: A clock that only shows tea time",
+            "example.org",
+            230,
+            "An e-ink clock with one job. The author covers the case design, the battery maths and why it ignores daylight saving.",
+        ),
+        s(
+            "Why paper still wins for morning reading",
+            "example.net",
+            187,
+            "A small study of 40 readers finds printed briefs are finished more often than the same content on a phone.",
+        ),
+        s(
+            "Typesetting a newspaper with code",
+            "example.dev",
+            156,
+            "Notes on columns, widows, orphans and the joy of a layout engine that measures before it draws.",
+        ),
+        s(
+            "The quiet comeback of home printers",
+            "example.co",
+            98,
+            "Refillable tanks and open drivers have made printing at home cheap again, and people are finding new uses for it.",
+        ),
+        s(
+            "Ask HN: What do you print every day?",
+            "news.ycombinator.com",
+            77,
+            "Readers share their daily printouts: to-do lists, crosswords, weather and one person's hand-drawn train timetable.",
+        ),
+        s(
+            "Designing a weather glyph set for black and white",
+            "example.design",
+            64,
+            "Sun, cloud and rain icons that still read on a cheap laser printer.",
+        ),
+        s(
+            "Running a cron job for 20 years",
+            "example.info",
+            51,
+            "Lessons from a script that has emailed the same report every morning since 2006.",
+        ),
+        s(
+            "A field guide to paper sizes",
+            "example.edu",
+            48,
+            "From A4 to US Letter and the odd sizes in between, with the history of each.",
+        ),
+        s(
+            "Building a duplex unit from spare parts",
+            "example.io",
+            45,
+            "How one reader taught a single-sided printer to print on both sides with a cardboard tray and patience.",
+        ),
+        s(
+            "The economics of the morning paper",
+            "example.biz",
+            40,
+            "Why printing a personal newspaper at home costs less than a coffee.",
+        ),
+        s(
+            "Show HN: Crosswords generated from your calendar",
+            "example.app",
+            33,
+            "Clues come from the week's meetings; the answers are the people in them.",
+        ),
+    ];
+    render(&stories, room.columns(3), "en").typst
 }
 
 #[cfg(test)]
@@ -306,15 +393,6 @@ mod tests {
     }
 
     #[test]
-    fn balances_columns_in_order() {
-        let cols = balance(vec![(10, 'a'), (10, 'b'), (10, 'c'), (10, 'd'), (10, 'e'), (10, 'f')], 3);
-        assert_eq!(cols, vec![vec!['a', 'b'], vec!['c', 'd'], vec!['e', 'f']]);
-        let cols = balance(vec![(50, 'a'), (5, 'b'), (5, 'c')], 3);
-        assert_eq!(cols, vec![vec!['a'], vec!['b'], vec!['c']]);
-        assert_eq!(balance(vec![(1, 'a')], 3), vec![vec!['a'], vec![], vec![]]);
-    }
-
-    #[test]
     fn ask_hn_text_is_stripped() {
         assert_eq!(html_to_text("Hi <i>there</i><p>second &amp; para"), "Hi there second & para");
     }
@@ -326,6 +404,6 @@ mod tests {
         assert_eq!(summarize("A title", &e, Some(&llm), "es").await.as_deref(), Some("summary"));
         assert!(llm.systems()[0].ends_with("Write in Spanish."), "{:?}", llm.systems());
         let s = Story { title: "T".into(), domain: "a.com".into(), points: 3, comments: 4, summary: None };
-        assert!(render(&[s], "es").typst.contains("a.com · 3 puntos · 4 comentarios"));
+        assert!(render(&[s], 3, "es").typst.contains("a.com · 3 puntos · 4 comentarios"));
     }
 }

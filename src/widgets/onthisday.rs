@@ -1,5 +1,6 @@
-use super::{Ctx, Field, FieldKind, Output, Widget, get_int, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_int, text};
 use crate::i18n::{t, tf};
+use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{Datelike, NaiveDate};
@@ -25,6 +26,9 @@ impl Widget for OnThisDay {
     fn name(&self) -> &'static str {
         "On this day"
     }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Third, Width::Full)
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::new("title", "Section title", FieldKind::Text, "On this day"),
@@ -47,11 +51,13 @@ impl Widget for OnThisDay {
             .await?
             .error_for_status()?;
         let feed = parse(&res.text().await?)?;
-        let day = select(feed, get_int(s, "events").clamp(1, 15) as usize, flag("births"), flag("deaths"));
+        let events = (get_int(s, "events").clamp(1, 15) as usize).min(ctx.room.items(2, 1));
+        let day = select(feed, events, flag("births"), flag("deaths"));
         if day.events.is_empty() && day.births.is_empty() && day.deaths.is_empty() {
             anyhow::bail!("Wikipedia has no entries for today");
         }
-        Ok(render(&day, flag("quote").then(|| quote(today, ctx.lang)), ctx.lang))
+        let wide = ctx.room.columns(2) > 1;
+        Ok(render(&day, flag("quote").then(|| quote(today, ctx.lang)), wide, ctx.lang))
     }
 }
 
@@ -191,46 +197,50 @@ pub fn quote(date: NaiveDate, lang: &str) -> (&'static str, &'static str) {
     list[date.num_days_from_ce().unsigned_abs() as usize % list.len()]
 }
 
-fn render(day: &Day, quote: Option<(&str, &str)>, lang: &str) -> Output {
-    let rows = |list: &[Entry], size: &str| {
+/// Events and people as fitted lists (side by side when the slot is wide), the quote under them.
+fn render(day: &Day, quote: Option<(&str, &str)>, wide: bool, lang: &str) -> Output {
+    let rows = |list: &[Entry], size: &str| -> Vec<String> {
         list.iter()
             .map(|e| {
                 format!(
-                    "text(size: {size}, weight: \"bold\", {}), text(size: {size}, {}),",
+                    "grid(columns: (3.4em, 1fr), column-gutter: 0.5em, text(size: {size}, weight: \"bold\", {}), text(size: {size}, {}))",
                     text(&year(e, lang)),
                     text(&e.text)
                 )
             })
-            .collect::<String>()
+            .collect()
     };
-    let list = |list: &[Entry], size: &str| {
-        format!(
-            "#grid(columns: (auto, 1fr), column-gutter: 0.6em, row-gutter: 0.55em, {})\n",
-            rows(list, size)
-        )
-    };
-    let mut people = String::new();
+    let events = rows(&day.events, "9.5pt");
+    let mut people = vec![];
     for (label, l) in [("Born", &day.births), ("Died", &day.deaths)] {
         if !l.is_empty() {
-            people +=
-                &format!("#kicker({})\n#v(-0.3em)\n{}#v(0.4em)\n", text(t(lang, label)), list(l, "8.5pt"));
+            people.push(format!("kicker({})", text(t(lang, label))));
+            people.extend(rows(l, "8.5pt"));
         }
     }
-    let events = if day.events.is_empty() { String::new() } else { list(&day.events, "9.5pt") };
-    let mut typst = if people.is_empty() {
-        events
-    } else {
-        format!("#grid(columns: (2fr, 1fr), column-gutter: 1.4em,\n[{events}],\n[{people}])\n")
+    let list = |items: &[String]| {
+        fit_with(items, 1, items.len(), "spacing: 0.55em").trim_start_matches('#').trim().to_string()
     };
-    if let Some((q, author)) = quote {
-        typst += &format!(
-            "#v(0.3em)\n#line(length: 100%, stroke: 0.4pt + muted)\n\
-             #align(center, block(width: 85%, {{ text(size: 11pt, style: \"italic\", {}); \
-             linebreak(); text(size: 8pt, fill: muted, {}) }}))\n",
+    let lists = if people.is_empty() {
+        list(&events)
+    } else if events.is_empty() {
+        list(&people)
+    } else if wide {
+        format!("grid(columns: (2fr, 1fr), column-gutter: 1.4em, {}, {})", list(&events), list(&people))
+    } else {
+        list(&[events, people].concat())
+    };
+    let quote_box = quote.map_or("none".into(), |(q, author)| {
+        format!(
+            "{{ v(0.3em); line(length: 100%, stroke: 0.4pt + muted); \
+             align(center, block(width: 85%, {{ text(size: 11pt, style: \"italic\", {}); \
+             linebreak(); text(size: 8pt, fill: muted, {}) }})) }}",
             text(&format!("“{q}”")),
             text(&format!("— {author}"))
-        );
-    }
+        )
+    });
+    // The lists take what the quote leaves.
+    let typst = format!("#grid(rows: (1fr, auto), {lists}, {quote_box})\n");
     let digest_list = |label: &str, l: &[Entry]| {
         l.iter().map(|e| format!("- {label}{}: {}\n", year(e, "en"), e.text)).collect::<String>()
     };
@@ -244,6 +254,24 @@ fn render(day: &Day, quote: Option<(&str, &str)>, lang: &str) -> Output {
         digest += &format!("Quote of the day: \"{q}\" ({author})\n");
     }
     Output { typst, digest }
+}
+
+#[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let e = |i: i64| Entry { text: super::long(50), year: Some(1000 + i) };
+    let day = Day {
+        events: (0..80).map(e).collect(),
+        births: (0..60).map(e).collect(),
+        deaths: (0..60).map(e).collect(),
+    };
+    render(&day, Some((&super::long(80), "Someone")), room.columns(2) > 1, "en").typst
+}
+
+/// The recorded feed, for the sample issue in `docs/`.
+#[cfg(test)]
+pub(crate) fn sample(room: &crate::slot::Room) -> String {
+    let day = select(parse(include_str!("../../tests/fixtures/onthisday.json")).unwrap(), 6, true, false);
+    render(&day, None, room.columns(2) > 1, "en").typst
 }
 
 #[cfg(test)]
@@ -293,13 +321,13 @@ mod tests {
     fn renders_bc_years_and_escapes_text() {
         let mut feed = parse(FIXTURE).unwrap();
         feed.events[1].text = "A \"quoted\" #hash".into();
-        let out = render(&select(feed, 10, true, true), Some(("Q.", "A")), "en");
+        let out = render(&select(feed, 10, true, true), Some(("Q.", "A")), true, "en");
         assert!(out.typst.contains(r#""44 BC""#), "{}", out.typst);
         assert!(out.typst.contains(r#""A \"quoted\" #hash""#));
         assert!(out.typst.contains("kicker(\"Born\")") && out.typst.contains("kicker(\"Died\")"));
         assert!(out.digest.contains("- born 1840: Cy Placeholder"), "{}", out.digest);
         assert!(out.digest.contains("Quote of the day: \"Q.\" (A)"));
-        let out = render(&select(parse(FIXTURE).unwrap(), 2, false, false), None, "en");
+        let out = render(&select(parse(FIXTURE).unwrap(), 2, false, false), None, true, "en");
         assert!(!out.typst.contains("kicker") && !out.typst.contains("line("));
     }
 
@@ -308,7 +336,8 @@ mod tests {
         let day = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
         assert_eq!(feed_url("es", day), "https://es.wikipedia.org/api/rest_v1/feed/onthisday/all/12/09");
         assert_eq!(feed_url("en", day), "https://en.wikipedia.org/api/rest_v1/feed/onthisday/all/12/09");
-        let out = render(&select(parse(FIXTURE).unwrap(), 10, true, true), Some(quote(day, "es")), "es");
+        let out =
+            render(&select(parse(FIXTURE).unwrap(), 10, true, true), Some(quote(day, "es")), true, "es");
         assert!(out.typst.contains(r#""44 a. C.""#), "{}", out.typst);
         assert!(
             out.typst.contains("kicker(\"Nacimientos\")") && out.typst.contains("kicker(\"Defunciones\")")
@@ -318,18 +347,13 @@ mod tests {
 
     #[test]
     fn snippet_compiles() {
-        let out =
-            render(&select(parse(FIXTURE).unwrap(), 5, true, true), Some(quote(NaiveDate::MIN, "en")), "en");
-        let mut ed = crate::render::Issue {
-            title: "Test".into(),
-            date: "today".into(),
-            lang: "en".into(),
-            color: false,
-            pages: vec![vec![crate::render::RenderedSection {
-                title: "On this day".into(),
-                body: Ok(out.typst),
-            }]],
-        };
+        let out = render(
+            &select(parse(FIXTURE).unwrap(), 5, true, true),
+            Some(quote(NaiveDate::MIN, "en")),
+            true,
+            "en",
+        );
+        let mut ed = crate::render::sample(&out.typst, Slot::PAGE);
         assert!(crate::render::issue_pdf(&mut ed).unwrap().starts_with(b"%PDF"));
         let src = crate::render::source(&ed);
         assert!(!src.contains("unavailable(\""), "{src}");

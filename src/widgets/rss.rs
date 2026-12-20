@@ -1,6 +1,7 @@
-use super::hackernews::{balance, truncate};
-use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use super::hackernews::truncate;
+use super::{Ctx, Field, FieldKind, Output, Widget, fit, get_int, get_str, text};
 use crate::i18n::{self, tf};
+use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as Age, Utc};
@@ -19,6 +20,9 @@ impl Widget for Rss {
     }
     fn name(&self) -> &'static str {
         "RSS / Atom headlines"
+    }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Half, Width::Full)
     }
     fn fields(&self) -> Vec<Field> {
         vec![
@@ -63,7 +67,7 @@ impl Widget for Rss {
         if feeds.is_empty() {
             bail!("no items newer than {} hours", get_int(s, "max_age"));
         }
-        Ok(render(&feeds, summaries, &errors, ctx.lang))
+        Ok(render(&feeds, summaries, &errors, ctx.room.columns(3), ctx.lang))
     }
 }
 
@@ -206,7 +210,7 @@ pub(super) fn ago(now: DateTime<Utc>, when: DateTime<Utc>, lang: &str) -> String
 
 fn item(f: &Feed, i: usize, header: bool, summaries: bool, now: DateTime<Utc>, lang: &str) -> String {
     let it = &f.items[i];
-    // Inside the item's unbreakable block, so a header never ends a column alone.
+    // Inside the item, so a header never ends a column alone.
     let header = if header { format!("kicker({}); linebreak(); ", text(&f.title)) } else { String::new() };
     let meta = it.when.map_or(String::new(), |w| {
         format!("h(0.4em); text(size: 7pt, fill: muted, {}); ", text(&ago(now, w, lang)))
@@ -216,42 +220,25 @@ fn item(f: &Feed, i: usize, header: bool, summaries: bool, now: DateTime<Utc>, l
         _ => String::new(),
     };
     format!(
-        "#block(breakable: false, below: 0.9em, {{ set par(spacing: 0.3em, justify: false); \
-         {header}text(size: 10pt, weight: \"bold\", hyphenate: false, {}); {meta}{summary}}})\n",
+        "block({{ set par(spacing: 0.3em, justify: false); \
+         {header}text(size: 10pt, weight: \"bold\", hyphenate: false, {}); {meta}{summary}}})",
         text(&it.title)
     )
 }
 
-/// `errors` (feeds that failed while others loaded) become a small note under the headlines.
-fn render(feeds: &[Feed], summaries: bool, errors: &[String], lang: &str) -> Output {
+/// `errors` (feeds that failed while others loaded) become small notes after the headlines.
+fn render(feeds: &[Feed], summaries: bool, errors: &[String], cols: usize, lang: &str) -> Output {
     let now = Utc::now();
-    let items: Vec<(usize, (&Feed, usize))> = feeds
+    let mut items: Vec<String> = feeds
         .iter()
-        .flat_map(|f| f.items.iter().enumerate().map(move |(i, it)| (f, i, it)))
-        .map(|(f, i, it)| {
-            let summary = if summaries { it.summary.as_ref().map_or(0, String::len) } else { 0 };
-            (it.title.len() * 2 + summary + 40, (f, i))
-        })
+        .flat_map(|f| (0..f.items.len()).map(move |i| item(f, i, i == 0, summaries, now, lang)))
         .collect();
-    let columns: Vec<String> = balance(items, 3)
-        .into_iter()
-        .map(|col| {
-            let blocks: Vec<String> = col
-                .iter()
-                .enumerate()
-                // A feed's header goes above its first item and atop a column that continues it.
-                .map(|(row, &(f, i))| item(f, i, i == 0 || row == 0, summaries, now, lang))
-                .collect();
-            format!("[{}]", blocks.concat())
-        })
-        .collect();
-    let mut typst = format!("#grid(columns: (1fr, 1fr, 1fr), column-gutter: 1.2em, {})", columns.join(", "));
-    for e in errors {
-        typst.push_str(&format!(
-            "\n#text(size: 7pt, fill: muted, {})",
-            text(&tf(lang, "Could not load: {}", &[e]))
-        ));
-    }
+    items.extend(
+        errors.iter().map(|e| {
+            format!("text(size: 7pt, fill: muted, {})", text(&tf(lang, "Could not load: {}", &[e])))
+        }),
+    );
+    let typst = fit(&items, cols, items.len());
     let digest = feeds
         .iter()
         .map(|f| {
@@ -261,6 +248,19 @@ fn render(feeds: &[Feed], summaries: bool, errors: &[String], lang: &str) -> Out
         .collect::<Vec<_>>()
         .join("\n");
     Output { typst, digest }
+}
+
+#[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let feed = |f: usize| Feed {
+        title: format!("Feed {f}"),
+        items: (0..60)
+            .map(|_| Item { title: super::long(25), when: Some(Utc::now()), summary: Some(super::long(70)) })
+            .collect(),
+    };
+    let feeds: Vec<Feed> = (0..4).map(feed).collect();
+    let errors: Vec<String> = (0..20).map(|_| super::long(30)).collect();
+    render(&feeds, true, &errors, room.columns(3), "en").typst
 }
 
 #[cfg(test)]
@@ -356,11 +356,11 @@ mod tests {
 
     #[test]
     fn renders_feed_headers_and_escapes() {
-        let out = render(&[parse(ATOM).unwrap()], true, &["https://x.example/rss: 404".into()], "en");
+        let out = render(&[parse(ATOM).unwrap()], true, &["https://x.example/rss: 404".into()], 3, "en");
         assert!(out.typst.contains("\"Could not load: https://x.example/rss: 404\""));
         assert!(out.typst.contains("kicker(\"Sample Tech Blog\")"), "{}", out.typst);
         assert!(out.typst.contains("Three ways"));
         assert!(out.digest.starts_with("Sample Tech Blog:\n- Vec<T> tips & tricks"));
-        assert!(!render(&[parse(ATOM).unwrap()], false, &[], "en").typst.contains("Three ways"));
+        assert!(!render(&[parse(ATOM).unwrap()], false, &[], 3, "en").typst.contains("Three ways"));
     }
 }

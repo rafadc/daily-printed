@@ -1,5 +1,6 @@
-use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_int, get_str, text};
 use crate::i18n::{self, t, tf};
+use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};
@@ -21,6 +22,9 @@ impl Widget for Transport {
     }
     fn name(&self) -> &'static str {
         "Public transport"
+    }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Quarter, Width::Half)
     }
     fn fields(&self) -> Vec<Field> {
         vec![
@@ -59,7 +63,7 @@ impl Widget for Transport {
         if boards.iter().all(|b| b.error.is_some()) {
             bail!("{}", boards[0].error.as_deref().unwrap_or_default());
         }
-        Ok(render(&boards, get_str(s, "window"), ctx.lang))
+        Ok(render(&boards, get_str(s, "window"), ctx.room.columns(2), ctx.lang))
     }
 }
 
@@ -221,51 +225,68 @@ pub struct Board {
     pub error: Option<String>,
 }
 
-fn render(boards: &[Board], window: &str, lang: &str) -> Output {
+/// Every stop's departures as one fitted list down `cols` columns; the stop name rides on its
+/// first row.
+fn render(boards: &[Board], window: &str, cols: usize, lang: &str) -> Output {
     let mut digest = format!("Public transport departures {window}:");
-    let blocks: Vec<String> = boards
-        .iter()
-        .map(|b| {
-            let head = format!("#text(size: 11pt, weight: \"bold\", {})", text(&b.stop));
-            let body = if let Some(e) = &b.error {
-                digest.push_str(&format!("\n{}: could not load", b.stop));
-                format!("#text(size: 8pt, fill: muted, style: \"italic\", {})", text(&tf(lang, "Could not load: {}", &[e])))
-            } else if b.departures.is_empty() {
-                digest.push_str(&format!("\n{}: no departures", b.stop));
-                format!("#text(size: 8pt, fill: muted, style: \"italic\", {})", text(t(lang, "No departures in this window.")))
-            } else {
-                let rows: Vec<String> = b
-                    .departures
-                    .iter()
-                    .map(|d| {
-                        digest.push_str(&format!("\n{} {} {} → {}", b.stop, d.time, d.line, d.destination));
-                        let dest = if d.cancelled {
-                            format!("strike({}) + text(fill: muted, {})", text(&d.destination), text(t(lang, " cancelled")))
-                        } else {
-                            text(&d.destination)
-                        };
-                        format!(
-                            "text(weight: \"bold\", {}), box(stroke: 0.6pt, inset: (x: 2pt, y: 1.5pt), text(size: 8pt, weight: \"bold\", {})), {{{dest}}}",
-                            text(&d.time),
-                            text(&d.line)
-                        )
-                    })
-                    .collect();
+    let mut items = vec![];
+    let note = |msg: &str| format!("text(size: 8pt, fill: muted, style: \"italic\", {})", text(msg));
+    for b in boards {
+        let head = format!("text(size: 11pt, weight: \"bold\", {}); v(0.2em, weak: true); ", text(&b.stop));
+        if let Some(e) = &b.error {
+            digest.push_str(&format!("\n{}: could not load", b.stop));
+            items.push(format!("block({{ {head}{} }})", note(&tf(lang, "Could not load: {}", &[e]))));
+        } else if b.departures.is_empty() {
+            digest.push_str(&format!("\n{}: no departures", b.stop));
+            items.push(format!("block({{ {head}{} }})", note(t(lang, "No departures in this window."))));
+        }
+        for (k, d) in b.departures.iter().enumerate() {
+            digest.push_str(&format!("\n{} {} {} → {}", b.stop, d.time, d.line, d.destination));
+            let dest = if d.cancelled {
                 format!(
-                    "#table(columns: (auto, auto, 1fr), stroke: (x, y) => (bottom: 0.3pt + muted), \
-                     inset: (x: 3pt, y: 3pt), align: (left + horizon, center + horizon, left + horizon),\n{})",
-                    rows.join(",\n")
+                    "strike({}) + text(fill: muted, {})",
+                    text(&d.destination),
+                    text(t(lang, " cancelled"))
                 )
+            } else {
+                text(&d.destination)
             };
-            format!("[{head}\n#v(0.2em)\n{body}]")
-        })
-        .collect();
-    let typst = format!(
-        "#set text(size: 9pt)\n#grid(columns: {}, column-gutter: 1.2em, row-gutter: 0.8em,\n{})",
-        boards.len().clamp(1, 2),
-        blocks.join(",\n")
-    );
+            items.push(format!(
+                "block({{ {}block(width: 100%, stroke: (bottom: 0.3pt + muted), inset: (x: 3pt, y: 3pt), \
+                 grid(columns: (2.8em, auto, 1fr), column-gutter: 0.5em, align: horizon, text(weight: \"bold\", {}), \
+                 box(stroke: 0.6pt, inset: (x: 2pt, y: 1.5pt), text(size: 8pt, weight: \"bold\", {})), {{{dest}}})) }})",
+                if k == 0 { head.as_str() } else { "" },
+                text(&d.time),
+                text(&d.line)
+            ));
+        }
+    }
+    let typst = format!("#set text(size: 9pt)\n{}", fit_with(&items, cols, items.len(), "spacing: 0pt"));
     Output { typst, digest }
+}
+
+#[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let dep = |i: usize| Departure {
+        at: Utc::now(),
+        time: "07:00".into(),
+        line: format!("L{i}"),
+        destination: super::long(20),
+        cancelled: i % 5 == 0,
+    };
+    let boards: Vec<Board> = (0..5)
+        .map(|b| Board {
+            stop: format!("Stop {b} {}", super::long(10)),
+            departures: (0..60).map(dep).collect(),
+            error: None,
+        })
+        .chain((0..5).map(|_| Board {
+            stop: "Nowhere".into(),
+            departures: vec![],
+            error: Some(super::long(60)),
+        }))
+        .collect();
+    render(&boards, "07:00-09:00", room.columns(2), "en").typst
 }
 
 #[cfg(test)]
@@ -344,13 +365,13 @@ mod tests {
                 error: Some("stop \"Nowhere\" not found".into()),
             },
         ];
-        let out = render(&boards, "07:00-09:00", "en");
-        assert!(out.typst.contains("grid(columns: 2"));
+        let out = render(&boards, "07:00-09:00", 2, "en");
+        assert!(out.typst.contains("cols: 2"));
         assert!(out.typst.contains("strike(\"Old Town\")"));
         assert!(out.typst.contains("\"Nowhere #1\""), "names are escaped");
         assert!(out.digest.contains("Example Square 07:02 12 → Harbour"), "{}", out.digest);
         assert!(out.digest.contains("Nowhere #1: could not load"));
-        let es = render(&boards, "07:00-09:00", "es");
+        let es = render(&boards, "07:00-09:00", 2, "es");
         assert!(
             es.typst.contains("\" cancelado\"") && es.typst.contains("No se pudo cargar: "),
             "{}",

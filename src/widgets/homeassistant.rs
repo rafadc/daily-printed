@@ -1,5 +1,6 @@
-use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_int, get_str, text};
 use crate::i18n::t;
+use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -17,6 +18,9 @@ impl Widget for HomeAssistant {
     }
     fn name(&self) -> &'static str {
         "Home Assistant"
+    }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Quarter, Width::Half)
     }
     fn fields(&self) -> Vec<Field> {
         vec![
@@ -67,7 +71,7 @@ impl Widget for HomeAssistant {
         }
         let states = parse_states(&res.error_for_status()?.text().await?)?;
         let threshold = low_battery.then(|| get_int(s, "battery_threshold").clamp(1, 100) as f64);
-        Ok(render(&rows(&entities, &states), &batteries(&states, threshold), ctx.lang))
+        Ok(render(&rows(&entities, &states), &batteries(&states, threshold), ctx.room.columns(2), ctx.lang))
     }
 }
 
@@ -183,55 +187,52 @@ fn value(s: &State) -> String {
     }
 }
 
-/// Label/value rows; two or more are split into two balanced columns to fit the page.
-fn table(rows: &[Row], fill: &str, lang: &str) -> String {
-    let one = |rows: &[Row]| {
-        let cells: Vec<String> = rows
-            .iter()
-            .map(|r| {
-                let fill = if r.dim { "muted" } else { fill };
-                format!(
-                    "text(size: 9.5pt, {}), text(size: 10.5pt, weight: \"bold\", fill: {fill}, {})",
-                    text(&r.label),
-                    // Dim rows say "unavailable", "unknown" or "not found".
-                    text(if r.dim { t(lang, &r.value) } else { &r.value })
-                )
-            })
-            .collect();
-        format!(
-            "table(columns: (1fr, auto), stroke: (x, y) => (bottom: 0.3pt + muted), inset: (x: 2pt, y: 3.5pt), \
-             align: (left + horizon, right + horizon),\n  {})",
-            cells.join(",\n  ")
-        )
-    };
-    if rows.len() < 2 {
-        return format!("#{}\n", one(rows));
-    }
-    let (a, b) = rows.split_at(rows.len().div_ceil(2));
-    format!("#grid(columns: (1fr, 1fr), column-gutter: 1.4em,\n{},\n{})\n", one(a), one(b))
+/// Label/value rows, one fitted item each.
+fn table(rows: &[Row], fill: &str, lang: &str) -> Vec<String> {
+    rows.iter()
+        .map(|r| {
+            let fill = if r.dim { "muted" } else { fill };
+            format!(
+                "block(width: 100%, stroke: (bottom: 0.3pt + muted), inset: (x: 2pt, y: 3.5pt), \
+                 grid(columns: (1fr, auto), column-gutter: 0.5em, align: (left + horizon, right + horizon), \
+                 text(size: 9.5pt, {}), text(size: 10.5pt, weight: \"bold\", fill: {fill}, {})))",
+                text(&r.label),
+                // Dim rows say "unavailable", "unknown" or "not found".
+                text(if r.dim { t(lang, &r.value) } else { &r.value })
+            )
+        })
+        .collect()
 }
 
-fn render(rows: &[Row], low: &Option<Vec<Row>>, lang: &str) -> Output {
-    let mut typst = String::new();
-    let mut digest = vec![];
-    if !rows.is_empty() {
-        typst += &table(rows, "black", lang);
-        digest.extend(rows.iter().map(|r| format!("{}: {}", r.label, r.value)));
-    }
+/// Rows, then the low batteries, as one list down `cols` columns.
+fn render(rows: &[Row], low: &Option<Vec<Row>>, cols: usize, lang: &str) -> Output {
+    let mut items = table(rows, "black", lang);
+    let mut digest: Vec<String> = rows.iter().map(|r| format!("{}: {}", r.label, r.value)).collect();
     if let Some(low) = low {
-        typst += &format!("#v(0.3em)\n#kicker({})\n", text(t(lang, "Low battery")));
+        items.push(format!("block(above: 0.6em, kicker({}))", text(t(lang, "Low battery"))));
         if low.is_empty() {
-            typst +=
-                &format!("#text(size: 9pt, fill: muted, {})\n", text(t(lang, "All batteries are fine.")));
+            items.push(format!("text(size: 9pt, fill: muted, {})", text(t(lang, "All batteries are fine."))));
         } else {
-            typst += &table(low, "accent", lang);
+            items.extend(table(low, "accent", lang));
             digest.push(format!(
                 "Low battery: {}",
                 low.iter().map(|r| format!("{} {}", r.label, r.value)).collect::<Vec<_>>().join(", ")
             ));
         }
     }
+    let typst = fit_with(&items, cols, items.len(), "spacing: 0pt");
     Output { typst, digest: format!("Home: {}", digest.join("; ")) }
+}
+
+#[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let rows: Vec<Row> = (0..150)
+        .map(|i| Row { label: format!("Sensor {i} {}", super::long(12)), value: "21 °C".into(), dim: false })
+        .collect();
+    let low = Some(
+        (0..50).map(|i| Row { label: format!("Battery {i}"), value: "3%".into(), dim: false }).collect(),
+    );
+    render(&rows, &low, room.columns(2), "en").typst
 }
 
 #[cfg(test)]
@@ -292,26 +293,20 @@ mod tests {
     fn renders_and_compiles() {
         let states = parse_states(FIXTURE).unwrap();
         let mut e = parse_entities("sensor.living_room_temperature=Living \"room\" #x").unwrap();
-        let out = render(&rows(&e, &states), &batteries(&states, Some(20.0)), "en");
+        let out = render(&rows(&e, &states), &batteries(&states, Some(20.0)), 2, "en");
         assert!(out.typst.contains(r#""Living \"room\" #x""#), "{}", out.typst);
         assert!(out.typst.contains("fill: accent, \"4%\""));
         assert!(out.digest.contains("Low battery: Back door sensor battery 4%"), "{}", out.digest);
         e.clear();
-        let empty = render(&rows(&e, &states), &Some(vec![]), "en");
+        let empty = render(&rows(&e, &states), &Some(vec![]), 2, "en");
         assert!(empty.typst.contains("All batteries are fine."));
-        let es = render(&rows(&e, &states), &Some(vec![]), "es");
+        let es = render(&rows(&e, &states), &Some(vec![]), 2, "es");
         assert!(es.typst.contains("Batería baja") && es.typst.contains("Todas las baterías están bien."));
         let e = parse_entities("sensor.a, sensor.b, sensor.c, sensor.d, sensor.e").unwrap();
-        let split = render(&rows(&e, &states), &None, "en");
-        assert!(split.typst.starts_with("#grid(columns: (1fr, 1fr)"), "{}", split.typst);
+        let split = render(&rows(&e, &states), &None, 2, "en");
+        assert!(split.typst.starts_with("#fit(") && split.typst.contains("cols: 2"), "{}", split.typst);
         for body in [out.typst, empty.typst, split.typst] {
-            let ed = crate::render::Issue {
-                title: "T".into(),
-                date: "D".into(),
-                lang: "en".into(),
-                color: false,
-                pages: vec![vec![crate::render::RenderedSection { title: "Home".into(), body: Ok(body) }]],
-            };
+            let ed = crate::render::sample(&body, crate::slot::Slot::PAGE);
             crate::render::pdf(crate::render::source(&ed)).unwrap();
         }
     }

@@ -1,5 +1,6 @@
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
 use crate::i18n::{self, t, tf};
+use crate::slot::{Room, Size, Slot, Width};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -13,6 +14,9 @@ impl Widget for Weather {
     }
     fn name(&self) -> &'static str {
         "Weather by hours"
+    }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Quarter, Width::Full)
     }
     fn fields(&self) -> Vec<Field> {
         vec![
@@ -43,7 +47,7 @@ impl Widget for Weather {
         );
         let body = ctx.http.get(url).send().await?.error_for_status()?.text().await?;
         let day = parse(&body)?;
-        Ok(render(&place, &day, get_int(s, "step").clamp(1, 6) as usize, ctx.lang))
+        Ok(render(&place, &day, get_int(s, "step").clamp(1, 6) as usize, &ctx.room, ctx.lang))
     }
 }
 
@@ -178,9 +182,13 @@ pub fn condition(code: u8) -> &'static str {
     }
 }
 
-fn render(place: &str, day: &Day, step: usize, lang: &str) -> Output {
+/// Fewer hour columns in a narrow slot, and no temperature bars in a short one.
+fn render(place: &str, day: &Day, step: usize, room: &Room, lang: &str) -> Output {
     let deg = day.unit.trim_start_matches('°').chars().next().map_or("°".into(), |c| format!("°{c}"));
+    let max_cols = ((room.width_mm / 11.0) as usize).max(1);
+    let step = step.max(day.hours.len().div_ceil(max_cols));
     let hours: Vec<&Hour> = day.hours.iter().step_by(step).collect();
+    let bar_em = if room.height_mm < 45.0 { 0.0 } else { 3.0 };
     // Most common daytime condition makes the headline.
     let mut counts: Vec<(&str, usize)> = vec![];
     for h in day.hours.iter().filter(|h| h.time.as_str() >= "08:00" && h.time.as_str() <= "20:00") {
@@ -220,7 +228,7 @@ fn render(place: &str, day: &Day, step: usize, lang: &str) -> Output {
         time = cells(&|h| format!("#text(size: 8pt, weight: \"bold\", {})", text(&h.time))),
         bars = cells(&|h| format!(
             "#box(width: 60%, height: {:.1}em, fill: accent)",
-            0.6 + 3.0 * (h.temp - day.min) / span
+            0.4 + bar_em * (h.temp - day.min) / span
         )),
         temp = cells(&|h| format!(
             "#text(size: 11pt, weight: \"bold\", {})",
@@ -230,6 +238,29 @@ fn render(place: &str, day: &Day, step: usize, lang: &str) -> Output {
         cond = cells(&|h| format!("#text(size: 7pt, fill: muted, {})", text(t(lang, h.condition)))),
     );
     Output { typst, digest: format!("Weather in {place}: {summary}") }
+}
+
+#[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let hours: Vec<Hour> = (0..24)
+        .map(|h| Hour { time: format!("{h:02}:00"), temp: h as f64, precip: 90, condition: "Thunderstorm" })
+        .collect();
+    let day = Day {
+        min: 0.0,
+        max: 23.0,
+        unit: "°C".into(),
+        sunrise: "08:00".into(),
+        sunset: "18:00".into(),
+        hours,
+    };
+    render(&super::long(30), &day, 1, room, "en").typst
+}
+
+/// The recorded forecast, for the sample issue in `docs/`.
+#[cfg(test)]
+pub(crate) fn sample(room: &crate::slot::Room) -> String {
+    let day = parse(include_str!("../../tests/fixtures/open-meteo.json")).unwrap();
+    render("Springfield", &day, 2, room, "en").typst
 }
 
 #[cfg(test)]
@@ -270,10 +301,10 @@ mod tests {
 
     #[test]
     fn renders_summary() {
-        let out = render("Exampleville", &parse(FIXTURE).unwrap(), 3, "en");
+        let out = render("Exampleville", &parse(FIXTURE).unwrap(), 3, &super::super::full_room(), "en");
         assert!(out.digest.contains("High 12°C · Low 3°C"), "{}", out.digest);
         assert!(out.typst.contains("table(columns: 8"));
-        let es = render("Exampleville", &parse(FIXTURE).unwrap(), 3, "es");
+        let es = render("Exampleville", &parse(FIXTURE).unwrap(), 3, &super::super::full_room(), "es");
         assert!(es.digest.contains("Máx. 12°C · Mín. 3°C"), "{}", es.digest);
     }
 

@@ -1,5 +1,6 @@
-use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_int, get_str, text};
 use crate::i18n::{self, t, tf};
+use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::NaiveDate;
@@ -37,6 +38,9 @@ impl Widget for Tasks {
     fn name(&self) -> &'static str {
         "Tasks (Todoist)"
     }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Third, Width::Half)
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::new("title", "Section title", FieldKind::Text, "Today's tasks"),
@@ -64,7 +68,7 @@ impl Widget for Tasks {
         let mut tasks = source.tasks(ctx.http, filter, with_projects).await?;
         sort(&mut tasks);
         let max = get_int(s, "max").clamp(1, 50) as usize;
-        Ok(render(&tasks, max, chrono::Local::now().date_naive(), ctx.lang))
+        Ok(render(&tasks, max, ctx.room.columns(2), chrono::Local::now().date_naive(), ctx.lang))
     }
 }
 
@@ -160,7 +164,8 @@ fn sort(tasks: &mut [Task]) {
     });
 }
 
-fn render(tasks: &[Task], max: usize, today: NaiveDate, lang: &str) -> Output {
+/// The first `max` tasks, as many as fit down `cols` columns; the rest is "…and N more".
+fn render(tasks: &[Task], max: usize, cols: usize, today: NaiveDate, lang: &str) -> Output {
     if tasks.is_empty() {
         return Output {
             typst: format!("#text(style: \"italic\", {})", text(t(lang, "Nothing due. Enjoy the day."))),
@@ -172,22 +177,9 @@ fn render(tasks: &[Task], max: usize, today: NaiveDate, lang: &str) -> Output {
     if overdue > 0 {
         summary += &tf(lang, " · {} overdue", &[&overdue]);
     }
-    let mut items: Vec<String> = tasks.iter().take(max).map(|t| item(t, today, lang)).collect();
-    if let n @ 1.. = tasks.len().saturating_sub(max) {
-        items.push(format!(
-            "#text(size: 8pt, fill: muted, style: \"italic\", {})\n",
-            text(&tf(lang, "…and {} more", &[&n]))
-        ));
-    }
-    // Two columns once the list is long; a grid, since Typst columns don't balance.
-    let list = if items.len() > 6 {
-        let (a, b) = items.split_at(items.len().div_ceil(2));
-        format!("#grid(columns: (1fr, 1fr), column-gutter: 1.4em, [\n{}], [\n{}])", a.concat(), b.concat())
-    } else {
-        items.concat()
-    };
-    let typst =
-        format!("#text(size: 8.5pt, style: \"italic\", fill: muted, {})\n#v(0.2em)\n{list}", text(&summary));
+    let items: Vec<String> = tasks.iter().take(max).map(|t| item(t, today, lang)).collect();
+    let head = format!("head: text(size: 8.5pt, style: \"italic\", fill: muted, {})", text(&summary));
+    let typst = fit_with(&items, cols, tasks.len(), &format!("{head}, spacing: 0.6em"));
     let digest = std::iter::once(format!("Tasks ({summary}):"))
         .chain(tasks.iter().take(max).map(|t| match &t.due {
             Some((d, _)) if *d < today => format!("- {} (overdue since {d})", t.content),
@@ -240,11 +232,25 @@ fn item(t: &Task, today: NaiveDate, lang: &str) -> String {
         format!("text(weight: \"bold\", fill: accent, {}); ", text(bang))
     };
     format!(
-        "#block(breakable: false, below: 0.6em, grid(columns: (auto, 1fr), column-gutter: 0.55em, \
+        "grid(columns: (auto, 1fr), column-gutter: 0.55em, \
          box(width: 0.85em, height: 0.85em, stroke: 0.7pt + black, baseline: 0.05em), \
-         par(justify: false, {{ {prio}text(size: 10pt, {}); {meta_line}}})))\n",
+         par(justify: false, {{ {prio}text(size: 10pt, {}); {meta_line}}}))",
         text(&t.content)
     )
+}
+
+#[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let today = chrono::Local::now().date_naive();
+    let tasks: Vec<Task> = (0..200)
+        .map(|i| Task {
+            content: format!("Task {i} {}", super::long(30)),
+            project: Some(super::long(5)),
+            due: Some((today - chrono::Days::new(1), Some("09:00".into()))),
+            priority: 4,
+        })
+        .collect();
+    render(&tasks, 200, room.columns(2), today, "en").typst
 }
 
 #[cfg(test)]
@@ -301,20 +307,20 @@ mod tests {
 
     #[test]
     fn renders_checkboxes_overdue_and_more() {
-        let out = render(&parsed(), 3, today(), "en");
+        let out = render(&parsed(), 3, 2, today(), "en");
         assert_eq!(out.typst.matches("stroke: 0.7pt + black").count(), 3);
         assert!(out.typst.contains("5 tasks · 1 overdue"), "{}", out.typst);
         assert!(out.typst.contains("Overdue · 10 Mar"));
-        assert!(out.typst.contains("…and 2 more"));
+        assert!(out.typst.contains("total: 5"), "the two left out are counted: {}", out.typst);
         assert!(out.typst.contains("\"!!! \""));
         assert!(out.digest.contains("- Renew library books (overdue since 2026-03-10)"));
     }
 
     #[test]
     fn empty_list_is_not_an_error() {
-        assert!(render(&[], 10, today(), "en").typst.contains("Nothing due"));
-        assert!(render(&[], 10, today(), "es").typst.contains("Nada pendiente"));
-        let out = render(&parsed(), 3, today(), "es");
+        assert!(render(&[], 10, 2, today(), "en").typst.contains("Nothing due"));
+        assert!(render(&[], 10, 2, today(), "es").typst.contains("Nada pendiente"));
+        let out = render(&parsed(), 3, 2, today(), "es");
         assert!(
             out.typst.contains("5 tareas · 1 con retraso") && out.typst.contains("Con retraso · 10 mar"),
             "{}",

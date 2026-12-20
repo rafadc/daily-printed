@@ -1,11 +1,12 @@
 //! New podcast episodes and YouTube videos, from podcast RSS feeds and YouTube's public
 //! per-channel feeds (`https://www.youtube.com/feeds/videos.xml?channel_id=…`, no API key).
 
-use super::hackernews::{balance, truncate};
+use super::hackernews::truncate;
 use super::rss::ago;
-use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit, get_int, get_str, text};
 use crate::i18n::{self, tf};
 use crate::llm::Llm;
+use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as Age, Utc};
@@ -25,6 +26,9 @@ impl Widget for Podcasts {
     }
     fn name(&self) -> &'static str {
         "Podcasts & YouTube"
+    }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Third, Width::Full)
     }
     fn fields(&self) -> Vec<Field> {
         vec![
@@ -64,8 +68,11 @@ impl Widget for Podcasts {
         if items.is_empty() {
             bail!("nothing new in the last {hours} hours");
         }
+        // Only summarize what the section can show; the rest is counted in "…and N more".
+        let (total, cols) = (items.len(), ctx.room.columns(3));
+        items.truncate(ctx.room.items(6, cols));
         futures::future::join_all(items.iter_mut().map(|i| summarize(i, ctx.llm, ctx.lang))).await;
-        Ok(render(&items, &errors, Utc::now(), ctx.lang))
+        Ok(render(&items, &errors, total, cols, Utc::now(), ctx.lang))
     }
 }
 
@@ -203,9 +210,16 @@ pub fn fmt_duration(d: Duration) -> String {
     }
 }
 
-/// `errors` (feeds that failed while others loaded) become a small note under the items.
-fn render(items: &[Item], errors: &[String], now: DateTime<Utc>, lang: &str) -> Output {
-    let blocks: Vec<(usize, String)> = items
+/// `errors` (feeds that failed while others loaded) become small notes after the items.
+fn render(
+    items: &[Item],
+    errors: &[String],
+    total: usize,
+    cols: usize,
+    now: DateTime<Utc>,
+    lang: &str,
+) -> Output {
+    let mut blocks: Vec<String> = items
         .iter()
         .map(|i| {
             let meta: Vec<String> =
@@ -214,27 +228,22 @@ fn render(items: &[Item], errors: &[String], now: DateTime<Utc>, lang: &str) -> 
                 .summary
                 .as_deref()
                 .map_or(String::new(), |s| format!("parbreak(); text(size: 8.5pt, {}); ", text(s)));
-            let block = format!(
-                "#block(breakable: false, below: 0.9em, {{ set par(spacing: 0.3em, justify: false); \
+            format!(
+                "block({{ set par(spacing: 0.3em, justify: false); \
                  kicker({}); h(0.4em); text(size: 7pt, fill: muted, {}); parbreak(); \
-                 text(size: 10pt, weight: \"bold\", hyphenate: false, {}); {summary}}})\n",
+                 text(size: 10pt, weight: \"bold\", hyphenate: false, {}); {summary}}})",
                 text(&i.show),
                 text(&meta.join(" · ")),
                 text(&i.title)
-            );
-            (i.title.len() * 2 + i.summary.as_ref().map_or(0, String::len) + 60, block)
+            )
         })
         .collect();
-    let mut typst = format!(
-        "#grid(columns: (1fr, 1fr, 1fr), column-gutter: 1.2em, {})",
-        balance(blocks, 3).iter().map(|c| format!("[{}]", c.concat())).collect::<Vec<_>>().join(", ")
+    blocks.extend(
+        errors.iter().map(|e| {
+            format!("text(size: 7pt, fill: muted, {})", text(&tf(lang, "Could not load: {}", &[e])))
+        }),
     );
-    for e in errors {
-        typst.push_str(&format!(
-            "\n#text(size: 7pt, fill: muted, {})",
-            text(&tf(lang, "Could not load: {}", &[e]))
-        ));
-    }
+    let typst = fit(&blocks, cols, total + errors.len());
     let digest = items
         .iter()
         .map(|i| match &i.summary {
@@ -244,6 +253,21 @@ fn render(items: &[Item], errors: &[String], now: DateTime<Utc>, lang: &str) -> 
         .collect::<Vec<_>>()
         .join("\n");
     Output { typst, digest }
+}
+
+#[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let items: Vec<Item> = (0..100)
+        .map(|i| Item {
+            show: format!("Show {i}"),
+            title: super::long(30),
+            when: Some(Utc::now()),
+            duration: Some(Duration::from_secs(3600)),
+            summary: Some(super::long(90)),
+        })
+        .collect();
+    let errors: Vec<String> = (0..20).map(|_| super::long(30)).collect();
+    render(&items, &errors, 500, room.columns(3), Utc::now(), "en").typst
 }
 
 #[cfg(test)]
@@ -355,7 +379,7 @@ mod tests {
     fn renders_and_escapes() {
         let now = at("2026-12-19T12:00:00Z");
         let items = select(parse(PODCAST).unwrap(), now, Age::hours(24), 5);
-        let out = render(&items, &["https://x.example/rss: 404".into()], now, "en");
+        let out = render(&items, &["https://x.example/rss: 404".into()], items.len(), 3, now, "en");
         assert!(out.typst.contains("kicker(\"The Example Hour\")"), "{}", out.typst);
         assert!(out.typst.contains("\"43 min · 7 h ago\""), "{}", out.typst);
         assert!(out.typst.contains("\"Could not load: https://x.example/rss: 404\""));
@@ -366,7 +390,7 @@ mod tests {
     fn renders_in_spanish() {
         let now = at("2026-12-19T12:00:00Z");
         let items = select(parse(PODCAST).unwrap(), now, Age::hours(24), 5);
-        let out = render(&items, &["https://x.example/rss: 404".into()], now, "es");
+        let out = render(&items, &["https://x.example/rss: 404".into()], items.len(), 3, now, "es");
         assert!(out.typst.contains("\"43 min · hace 7 h\""), "{}", out.typst);
         assert!(out.typst.contains("\"No se pudo cargar: https://x.example/rss: 404\""));
         assert_eq!(ago(now, at("2026-12-01T12:00:00Z"), "es"), "1 dic");

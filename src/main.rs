@@ -3,6 +3,7 @@ mod i18n;
 mod issue;
 mod llm;
 mod render;
+mod slot;
 mod web;
 mod widgets;
 

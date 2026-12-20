@@ -1,5 +1,6 @@
-use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit, get_int, get_str, text};
 use crate::i18n::{self, t, tf};
+use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -20,6 +21,9 @@ impl Widget for GitHub {
     }
     fn name(&self) -> &'static str {
         "GitHub"
+    }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Third, Width::Full)
     }
     fn fields(&self) -> Vec<Field> {
         vec![
@@ -89,7 +93,7 @@ impl Widget for GitHub {
         for b in &mut blocks {
             b.items.truncate(max as usize);
         }
-        Ok(render(&blocks, note, ctx.lang))
+        Ok(render(&blocks, note, ctx.room.columns(2), ctx.lang))
     }
 }
 
@@ -343,51 +347,45 @@ fn parse_releases(repo: &str, body: &str, since: DateTime<Utc>, lang: &str) -> R
         .collect())
 }
 
-fn render(blocks: &[Block], note: Option<&str>, lang: &str) -> Output {
-    let typst_block = |b: &Block| {
+/// One fitted list down `cols` columns: each block's heading rides on its first item.
+fn render(blocks: &[Block], note: Option<&str>, cols: usize, lang: &str) -> Output {
+    let mut entries = vec![];
+    for b in blocks {
         let count = if b.total > b.items.len() as i64 {
             tf(lang, "{} of {}", &[&b.items.len(), &b.total])
         } else {
             b.total.to_string()
         };
-        let mut out = format!(
-            "#block(below: 0.9em, {{ set par(spacing: 0.35em); kicker({}); h(0.4em); text(size: 7.5pt, fill: muted, {}); parbreak();",
+        let head = format!(
+            "kicker({}); h(0.4em); text(size: 7.5pt, fill: muted, {}); parbreak();",
             text(t(lang, b.heading)),
             text(&count)
         );
         if b.items.is_empty() {
-            out.push_str(&format!(
-                " text(fill: muted, style: \"italic\", {});",
+            entries.push(format!(
+                "block({{ set par(spacing: 0.35em); {head} text(fill: muted, style: \"italic\", {}) }})",
                 text(t(lang, "Nothing here."))
             ));
         }
-        for i in &b.items {
+        for (k, i) in b.items.iter().enumerate() {
             let meta = if i.alert {
                 format!("text(size: 7.5pt, weight: \"bold\", fill: accent, {})", text(&i.meta))
             } else {
                 format!("text(size: 7.5pt, fill: muted, {})", text(&i.meta))
             };
-            out.push_str(&format!(
-                " block(breakable: false, below: 0.5em, {{ text(size: 7.5pt, fill: muted, {}); linebreak(); \
-                 par(justify: false, text(weight: \"bold\", hyphenate: false, {})); {meta} }});",
+            entries.push(format!(
+                "block({{ set par(spacing: 0.35em); {} text(size: 7.5pt, fill: muted, {}); linebreak(); \
+                 par(justify: false, text(weight: \"bold\", hyphenate: false, {})); {meta} }})",
+                if k == 0 { head.as_str() } else { "" },
                 text(&i.reference),
                 text(&i.title)
             ));
         }
-        out.push_str(" })\n");
-        out
-    };
-    // Two columns: first half of the blocks left, the rest right.
-    let split = blocks.len().div_ceil(2);
-    let col = |bs: &[Block]| format!("[{}]", bs.iter().map(typst_block).collect::<String>());
-    let mut typst = format!(
-        "#grid(columns: (1fr, 1fr), column-gutter: 1.4em, {}, {})",
-        col(&blocks[..split]),
-        col(&blocks[split..])
-    );
-    if let Some(n) = note {
-        typst.push_str(&format!("\n#text(size: 7.5pt, fill: muted, style: \"italic\", {})", text(n)));
     }
+    if let Some(n) = note {
+        entries.push(format!("text(size: 7.5pt, fill: muted, style: \"italic\", {})", text(n)));
+    }
+    let typst = fit(&entries, cols, entries.len());
     let digest = blocks
         .iter()
         .map(|b| {
@@ -398,6 +396,22 @@ fn render(blocks: &[Block], note: Option<&str>, lang: &str) -> Output {
         .collect::<Vec<_>>()
         .join("\n");
     Output { typst, digest: format!("GitHub\n{digest}") }
+}
+
+#[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let item = |i: usize| Item {
+        reference: format!("example-org/repo#{i}"),
+        title: super::long(40),
+        meta: super::long(15),
+        alert: i % 2 == 0,
+        date: None,
+    };
+    let blocks: Vec<Block> = ["Review requests", "Your pull requests", "Assigned issues"]
+        .into_iter()
+        .map(|heading| Block { heading, total: 999, items: (0..60).map(item).collect() })
+        .collect();
+    render(&blocks, Some(&super::long(60)), room.columns(2), "en").typst
 }
 
 #[cfg(test)]
@@ -466,28 +480,22 @@ mod tests {
     fn renders_blocks_in_two_columns_with_escaped_text() {
         let mut v = parse_viewer(VIEWER, "en").unwrap();
         v.mine.items.truncate(2);
-        let out = render(&[v.reviews, v.mine], Some("note"), "en");
-        assert!(out.typst.starts_with("#grid(columns: (1fr, 1fr)"));
+        let out = render(&[v.reviews, v.mine], Some("note"), 2, "en");
+        assert!(out.typst.starts_with("#fit(") && out.typst.contains("cols: 2"));
         assert!(out.typst.contains(r#""2 of 3""#), "{}", out.typst);
         assert!(out.typst.contains(r#"fill: accent, "CI failing""#));
         assert!(out.typst.contains(r#"Fix \"quotes\" #and *markup*"#));
         assert!(out.digest.contains("example-org/widgets#42"));
-        let empty = render(&[Block { heading: "New releases", total: 0, items: vec![] }], None, "en");
+        let empty = render(&[Block { heading: "New releases", total: 0, items: vec![] }], None, 2, "en");
         assert!(empty.typst.contains("Nothing here."));
-        let es = render(&[Block { heading: "New releases", total: 0, items: vec![] }], None, "es");
+        let es = render(&[Block { heading: "New releases", total: 0, items: vec![] }], None, 2, "es");
         assert!(es.typst.contains("\"Nuevas versiones\"") && es.typst.contains("Nada por aquí."));
         let v = parse_viewer(VIEWER, "es").unwrap();
         assert_eq!(v.reviews.items[1].meta, "de bob-example · borrador");
         assert_eq!(v.issues.items[0].meta, "actualizada el 17 dic");
         // Both snippets must compile as Typst.
         for body in [out.typst, empty.typst] {
-            let ed = crate::render::Issue {
-                title: "T".into(),
-                date: "D".into(),
-                lang: "en".into(),
-                color: false,
-                pages: vec![vec![crate::render::RenderedSection { title: "GitHub".into(), body: Ok(body) }]],
-            };
+            let ed = crate::render::sample(&body, Slot::PAGE);
             crate::render::pdf(crate::render::source(&ed)).unwrap();
         }
     }

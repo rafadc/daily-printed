@@ -18,8 +18,9 @@ newspaper-style PDF and sends it to your CUPS printer.
   screen lists them with their schedule, printer, language and last issue, and lets you
   add, rename, duplicate and delete them.
 - **Make-up page** in the browser for each publication, drawn as the paper's make-up: each page at A4
-  proportion with a block per section. Click a block to edit it or move it to another
-  page. Also the number of pages, printer, duplex, color or black & white, daily print
+  proportion with a block per section, drawn at its real size, and the space left on each
+  page. Click a block to edit it, size it (a quarter, a third, half or the whole page, full
+  width or one of two columns) or move it to another page; over-full pages are flagged. Also the number of pages, printer, duplex, color or black & white, daily print
   time and the agent. Server-rendered plain forms that work without JavaScript
   (scripts only add drag-and-drop), with its fonts bundled in the binary.
 - **Widgets** you place on pages. Built in:
@@ -48,7 +49,7 @@ newspaper-style PDF and sends it to your CUPS printer.
     undocumented, it may break without notice), crypto from the
     [CoinGecko](https://www.coingecko.com/en/api) public API. No API keys.
   - *Editorial*: a short opening column about the rest of the issue (all pages, or
-    only its own page), written by the LLM in the length and tone you pick. Without an
+    only its own page), written by the LLM in the tone you pick and as long as its slot. Without an
     LLM it prints an "In today's issue" list of each section's headline. Configs
     from before it was a widget that had "write a front-page editorial" on (with an
     LLM set up) get one at the top of page 1 automatically.
@@ -185,9 +186,11 @@ also with Docker and a mounted data dir.
 API keys from environment variables (`ANTHROPIC_API_KEY`, `DAILY_PRINTED_SPORTSDB_KEY`…)
 apply to every publication; a key stored in a publication wins.
 
-Each section is a widget instance with its own settings and a page number.
-Sections on a page are printed in order; a page whose content doesn't fit flows
-onto an extra sheet.
+Each section is a widget instance with its own settings, a page number and a size:
+a quarter, a third, half or the whole of the page's height, across the page or in one of
+two columns. Each widget prints only as much as fits its slot (whole items, then "…and N
+more") and nothing ever leaves it, so an issue of N pages always prints on exactly N
+sheet sides and duplex stays in step. Sections without a size use their widget's default.
 
 ## Writing widgets
 

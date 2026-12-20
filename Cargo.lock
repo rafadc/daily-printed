@@ -722,6 +722,7 @@ dependencies = [
  "typst-as-lib",
  "typst-assets",
  "typst-layout",
+ "typst-library",
  "typst-pdf",
 ]
 
