@@ -1,0 +1,4 @@
+{"events":[
+ {"idEvent":"2001","strTimestamp":"2026-12-19T20:00:00","strEvent":"Harbour City vs Northbridge FC","strSport":"Soccer","strLeague":"Example Cup","strHomeTeam":"Harbour City","strAwayTeam":"Northbridge FC","intHomeScore":null,"intAwayScore":null,"dateEvent":"2026-12-19","strTime":"20:00:00","strStatus":"NS","strPostponed":"no"},
+ {"idEvent":"2002","strTimestamp":"2026-12-26T12:30:00","strEvent":"Northbridge FC vs Lakeside United","strSport":"Soccer","strLeague":"Example League","strHomeTeam":"Northbridge FC","strAwayTeam":"Lakeside United","intHomeScore":null,"intAwayScore":null,"dateEvent":"2026-12-26","strTime":"12:30:00","strStatus":"NS","strPostponed":"no"}
+]}
