@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>The Example Hour</title>
+    <link>https://podcast.example/</link>
+    <description>A fake podcast for tests.</description>
+    <item>
+      <title>Why bridges sing in the wind</title>
+      <pubDate>Sat, 19 Dec 2026 05:00:00 +0000</pubDate>
+      <guid>https://podcast.example/ep/120</guid>
+      <enclosure url="https://podcast.example/ep/120.mp3" length="1000" type="audio/mpeg"/>
+      <itunes:duration>2530</itunes:duration>
+      <description><![CDATA[<p>An engineer explains why long bridges <b>hum</b> &amp; how they are tuned.</p><p>Show notes at <a href="https://podcast.example/120">https://podcast.example/120</a></p>]]></description>
+    </item>
+    <item>
+      <title>The quiet history of the pencil</title>
+      <pubDate>Thu, 17 Dec 2026 05:00:00 +0000</pubDate>
+      <guid>https://podcast.example/ep/119</guid>
+      <enclosure url="https://podcast.example/ep/119.mp3" length="1000" type="audio/mpeg"/>
+      <itunes:duration>01:05:00</itunes:duration>
+      <description>Graphite, cedar and a factory town.</description>
+    </item>
+    <item>
+      <title>Listener mailbag</title>
+      <pubDate>Wed, 16 Dec 2026 15:00:00 +0000</pubDate>
+      <guid>https://podcast.example/ep/118</guid>
+      <description>Your questions, answered.</description>
+    </item>
+  </channel>
+</rss>

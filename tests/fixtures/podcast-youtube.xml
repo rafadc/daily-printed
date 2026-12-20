@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="https://www.youtube.com/feeds/videos.xml?channel_id=UCAAAAAAAAAAAAAAAAAAAAAA"/>
+ <id>yt:channel:AAAAAAAAAAAAAAAAAAAAAA</id>
+ <yt:channelId>AAAAAAAAAAAAAAAAAAAAAA</yt:channelId>
+ <title>Sample Science Channel</title>
+ <author><name>Sample Science Channel</name><uri>https://www.youtube.com/channel/UCAAAAAAAAAAAAAAAAAAAAAA</uri></author>
+ <published>2020-01-01T00:00:00+00:00</published>
+ <entry>
+  <id>yt:video:video000001</id>
+  <yt:videoId>video000001</yt:videoId>
+  <title>Building a cloud chamber at home</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=video000001"/>
+  <author><name>Sample Science Channel</name></author>
+  <published>2026-12-18T18:30:00+00:00</published>
+  <updated>2026-12-19T01:00:00+00:00</updated>
+  <media:group>
+   <media:title>Building a cloud chamber at home</media:title>
+   <media:content url="https://www.youtube.com/v/video000001" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i.example/video000001.jpg" width="480" height="360"/>
+   <media:description>We build a cloud chamber from a fish tank and dry ice, and watch cosmic rays.
+
+Subscribe: https://www.youtube.com/@example</media:description>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:video000002</id>
+  <yt:videoId>video000002</yt:videoId>
+  <title>Q&amp;A: your physics questions</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=video000002"/>
+  <published>2026-12-16T18:30:00+00:00</published>
+  <updated>2026-12-16T18:30:00+00:00</updated>
+  <media:group>
+   <media:title>Q&amp;A: your physics questions</media:title>
+   <media:description>Live questions from viewers.</media:description>
+  </media:group>
+ </entry>
+</feed>

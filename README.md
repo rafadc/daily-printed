@@ -21,6 +21,10 @@ newspaper-style PDF and sends it to your CUPS printer.
   - *RSS / Atom headlines*: latest items from a list of feeds, grouped by feed, with
     a cleaned-up summary from the feed's description. Items per feed or in total,
     and a maximum age in hours.
+  - *Podcasts & YouTube*: new episodes and videos from the last N hours, from podcast
+    RSS feeds and YouTube channels (by channel id, via YouTube's public channel feed,
+    no API key), with show, duration when the feed has it, and a 1-2 sentence summary
+    (LLM when configured, otherwise the cleaned, truncated description).
   - *Weather by hours*: today's hourly temperature, chance of rain and conditions,
     min/max, sunrise and sunset, from [Open-Meteo](https://open-meteo.com) (no API key).
   - *Puzzles*: a daily Sudoku (one solution, easy/medium/hard) and a word search
