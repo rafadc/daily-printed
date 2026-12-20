@@ -1,4 +1,5 @@
-use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, get_int, text};
+use crate::i18n::{t, tf};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{Datelike, NaiveDate};
@@ -27,7 +28,6 @@ impl Widget for OnThisDay {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::new("title", "Section title", FieldKind::Text, "On this day"),
-            Field::new("language", "Wikipedia language", FieldKind::Select(LANGUAGES), "en"),
             Field::new("events", "Number of events", FieldKind::Number, 5),
             Field::new("births", "Include births", FieldKind::Bool, true),
             Field::new("deaths", "Include deaths", FieldKind::Bool, true),
@@ -38,15 +38,9 @@ impl Widget for OnThisDay {
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
         let flag = |k: &str| s.get(k).and_then(|v| v.as_bool()).unwrap_or(true);
         let today = chrono::Local::now().date_naive();
-        let url = format!(
-            "https://{}.wikipedia.org/api/rest_v1/feed/onthisday/all/{:02}/{:02}",
-            get_str(s, "language"),
-            today.month(),
-            today.day()
-        );
         let res = ctx
             .http
-            .get(url)
+            .get(feed_url(ctx.lang, today))
             .header(reqwest::header::USER_AGENT, USER_AGENT)
             .timeout(TIMEOUT)
             .send()
@@ -57,8 +51,15 @@ impl Widget for OnThisDay {
         if day.events.is_empty() && day.births.is_empty() && day.deaths.is_empty() {
             anyhow::bail!("Wikipedia has no entries for today");
         }
-        Ok(render(&day, flag("quote").then(|| quote(today))))
+        Ok(render(&day, flag("quote").then(|| quote(today, ctx.lang)), ctx.lang))
     }
+}
+
+/// The feed in the publication language, or the English one when Wikipedia has none for it.
+fn feed_url(lang: &str, day: NaiveDate) -> String {
+    let lang = crate::i18n::language(lang).code;
+    let wiki = LANGUAGES.iter().find(|l| **l == lang).unwrap_or(&"en");
+    format!("https://{wiki}.wikipedia.org/api/rest_v1/feed/onthisday/all/{:02}/{:02}", day.month(), day.day())
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -119,9 +120,9 @@ fn by_year(mut v: Vec<Entry>) -> Vec<Entry> {
     v
 }
 
-fn year(e: &Entry) -> String {
+fn year(e: &Entry, lang: &str) -> String {
     match e.year.unwrap_or_default() {
-        y if y < 0 => format!("{} BC", -y),
+        y if y < 0 => tf(lang, "{} BC", &[&-y]),
         y => y.to_string(),
     }
 }
@@ -160,18 +161,43 @@ const QUOTES: &[(&str, &str)] = &[
     ("A merry heart doeth good like a medicine.", "Proverbs 17:22"),
 ];
 
-/// The same quote all day, a different one the next day.
-pub fn quote(date: NaiveDate) -> (&'static str, &'static str) {
-    QUOTES[date.num_days_from_ce().unsigned_abs() as usize % QUOTES.len()]
+/// Spanish public-domain quotes, for a Spanish edition.
+const QUOTES_ES: &[(&str, &str)] = &[
+    ("El que lee mucho y anda mucho, ve mucho y sabe mucho.", "Miguel de Cervantes"),
+    ("La pluma es la lengua del alma.", "Miguel de Cervantes"),
+    ("Donde una puerta se cierra, otra se abre.", "Miguel de Cervantes"),
+    (
+        "La libertad, Sancho, es uno de los más preciosos dones que a los hombres dieron los cielos.",
+        "Miguel de Cervantes",
+    ),
+    ("Dime con quién andas, decirte he quién eres.", "Miguel de Cervantes"),
+    ("Poderoso caballero es don Dinero.", "Francisco de Quevedo"),
+    ("Lo bueno, si breve, dos veces bueno.", "Baltasar Gracián"),
+    ("¿Qué es la vida? Un frenesí. ¿Qué es la vida? Una ilusión.", "Pedro Calderón de la Barca"),
+    ("Que toda la vida es sueño, y los sueños, sueños son.", "Pedro Calderón de la Barca"),
+    ("Volverán las oscuras golondrinas en tu balcón sus nidos a colgar.", "Gustavo Adolfo Bécquer"),
+    ("Ande yo caliente, y ríase la gente.", "Luis de Góngora"),
+    ("Nuestras vidas son los ríos que van a dar en la mar, que es el morir.", "Jorge Manrique"),
+    ("Hombres necios que acusáis a la mujer sin razón.", "Sor Juana Inés de la Cruz"),
+];
+
+/// The same quote all day, a different one the next day. Quotes in the publication language
+/// when there is a list for it, else in English.
+pub fn quote(date: NaiveDate, lang: &str) -> (&'static str, &'static str) {
+    let list = match crate::i18n::language(lang).code {
+        "es" => QUOTES_ES,
+        _ => QUOTES,
+    };
+    list[date.num_days_from_ce().unsigned_abs() as usize % list.len()]
 }
 
-fn render(day: &Day, quote: Option<(&str, &str)>) -> Output {
+fn render(day: &Day, quote: Option<(&str, &str)>, lang: &str) -> Output {
     let rows = |list: &[Entry], size: &str| {
         list.iter()
             .map(|e| {
                 format!(
                     "text(size: {size}, weight: \"bold\", {}), text(size: {size}, {}),",
-                    text(&year(e)),
+                    text(&year(e, lang)),
                     text(&e.text)
                 )
             })
@@ -186,7 +212,8 @@ fn render(day: &Day, quote: Option<(&str, &str)>) -> Output {
     let mut people = String::new();
     for (label, l) in [("Born", &day.births), ("Died", &day.deaths)] {
         if !l.is_empty() {
-            people += &format!("#kicker({})\n#v(-0.3em)\n{}#v(0.4em)\n", text(label), list(l, "8.5pt"));
+            people +=
+                &format!("#kicker({})\n#v(-0.3em)\n{}#v(0.4em)\n", text(t(lang, label)), list(l, "8.5pt"));
         }
     }
     let events = if day.events.is_empty() { String::new() } else { list(&day.events, "9.5pt") };
@@ -205,7 +232,7 @@ fn render(day: &Day, quote: Option<(&str, &str)>) -> Output {
         );
     }
     let digest_list = |label: &str, l: &[Entry]| {
-        l.iter().map(|e| format!("- {label}{}: {}\n", year(e), e.text)).collect::<String>()
+        l.iter().map(|e| format!("- {label}{}: {}\n", year(e, "en"), e.text)).collect::<String>()
     };
     let mut digest = format!(
         "On this day:\n{}{}{}",
@@ -258,30 +285,45 @@ mod tests {
     #[test]
     fn quote_is_stable_per_date() {
         let d = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
-        assert_eq!(quote(d), quote(d));
-        assert_ne!(quote(d), quote(d.succ_opt().unwrap()));
+        assert_eq!(quote(d, "en"), quote(d, "en"));
+        assert_ne!(quote(d, "en"), quote(d.succ_opt().unwrap(), "en"));
     }
 
     #[test]
     fn renders_bc_years_and_escapes_text() {
         let mut feed = parse(FIXTURE).unwrap();
         feed.events[1].text = "A \"quoted\" #hash".into();
-        let out = render(&select(feed, 10, true, true), Some(("Q.", "A")));
+        let out = render(&select(feed, 10, true, true), Some(("Q.", "A")), "en");
         assert!(out.typst.contains(r#""44 BC""#), "{}", out.typst);
         assert!(out.typst.contains(r#""A \"quoted\" #hash""#));
         assert!(out.typst.contains("kicker(\"Born\")") && out.typst.contains("kicker(\"Died\")"));
         assert!(out.digest.contains("- born 1840: Cy Placeholder"), "{}", out.digest);
         assert!(out.digest.contains("Quote of the day: \"Q.\" (A)"));
-        let out = render(&select(parse(FIXTURE).unwrap(), 2, false, false), None);
+        let out = render(&select(parse(FIXTURE).unwrap(), 2, false, false), None, "en");
         assert!(!out.typst.contains("kicker") && !out.typst.contains("line("));
     }
 
     #[test]
+    fn spanish_edition_reads_spanish_wikipedia_and_labels() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        assert_eq!(feed_url("es", day), "https://es.wikipedia.org/api/rest_v1/feed/onthisday/all/12/09");
+        assert_eq!(feed_url("en", day), "https://en.wikipedia.org/api/rest_v1/feed/onthisday/all/12/09");
+        let out = render(&select(parse(FIXTURE).unwrap(), 10, true, true), Some(quote(day, "es")), "es");
+        assert!(out.typst.contains(r#""44 a. C.""#), "{}", out.typst);
+        assert!(
+            out.typst.contains("kicker(\"Nacimientos\")") && out.typst.contains("kicker(\"Defunciones\")")
+        );
+        assert!(QUOTES_ES.contains(&quote(day, "es-ES")) && QUOTES.contains(&quote(day, "xx")));
+    }
+
+    #[test]
     fn snippet_compiles() {
-        let out = render(&select(parse(FIXTURE).unwrap(), 5, true, true), Some(quote(NaiveDate::MIN)));
+        let out =
+            render(&select(parse(FIXTURE).unwrap(), 5, true, true), Some(quote(NaiveDate::MIN, "en")), "en");
         let mut ed = crate::render::Edition {
             title: "Test".into(),
             date: "today".into(),
+            lang: "en".into(),
             color: false,
             pages: vec![vec![crate::render::RenderedSection {
                 title: "On this day".into(),

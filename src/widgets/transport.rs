@@ -1,4 +1,5 @@
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use crate::i18n::{self, t, tf};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};
@@ -50,7 +51,7 @@ impl Widget for Transport {
         // ponytail: one stop at a time to stay gentle on a free community API.
         let mut boards = vec![];
         for name in stops {
-            boards.push(match board(ctx.http, name, start, secs, &filter).await {
+            boards.push(match board(ctx.http, name, start, secs, &filter, ctx.lang).await {
                 Ok(b) => b,
                 Err(e) => Board { stop: name.to_string(), departures: vec![], error: Some(format!("{e:#}")) },
             });
@@ -58,7 +59,7 @@ impl Widget for Transport {
         if boards.iter().all(|b| b.error.is_some()) {
             bail!("{}", boards[0].error.as_deref().unwrap_or_default());
         }
-        Ok(render(&boards, get_str(s, "window")))
+        Ok(render(&boards, get_str(s, "window"), ctx.lang))
     }
 }
 
@@ -68,17 +69,12 @@ async fn board(
     start: DateTime<Local>,
     secs: i64,
     filter: &Filter,
+    lang: &str,
 ) -> Result<Board> {
     let get = |path: &str| {
         http.get(format!("{API}{path}")).header(reqwest::header::USER_AGENT, USER_AGENT).timeout(TIMEOUT)
     };
-    let body = get("/v1/geocode")
-        .query(&[("text", name), ("type", "STOP")])
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
+    let body = geocode(get("/v1/geocode"), name, lang).send().await?.error_for_status()?.text().await?;
     let (id, stop) = parse_stop(&body).with_context(|| format!("stop {name:?} not found"))?;
     let body = get("/v6/stoptimes")
         .query(&[
@@ -96,6 +92,11 @@ async fn board(
     let departures =
         filter.apply(parse_departures(&body, &Local)?, start.with_timezone(&Utc), end.with_timezone(&Utc));
     Ok(Board { stop, departures, error: None })
+}
+
+/// Stop search, with names in the publication language where Transitous has them.
+fn geocode(req: reqwest::RequestBuilder, name: &str, lang: &str) -> reqwest::RequestBuilder {
+    req.query(&[("text", name), ("type", "STOP"), ("language", i18n::language(lang).code)])
 }
 
 /// "07:00-09:00" → (07:00, 09:00).
@@ -220,7 +221,7 @@ pub struct Board {
     pub error: Option<String>,
 }
 
-fn render(boards: &[Board], window: &str) -> Output {
+fn render(boards: &[Board], window: &str, lang: &str) -> Output {
     let mut digest = format!("Public transport departures {window}:");
     let blocks: Vec<String> = boards
         .iter()
@@ -228,10 +229,10 @@ fn render(boards: &[Board], window: &str) -> Output {
             let head = format!("#text(size: 11pt, weight: \"bold\", {})", text(&b.stop));
             let body = if let Some(e) = &b.error {
                 digest.push_str(&format!("\n{}: could not load", b.stop));
-                format!("#text(size: 8pt, fill: muted, style: \"italic\", {})", text(&format!("Could not load: {e}")))
+                format!("#text(size: 8pt, fill: muted, style: \"italic\", {})", text(&tf(lang, "Could not load: {}", &[e])))
             } else if b.departures.is_empty() {
                 digest.push_str(&format!("\n{}: no departures", b.stop));
-                format!("#text(size: 8pt, fill: muted, style: \"italic\", {})", text("No departures in this window."))
+                format!("#text(size: 8pt, fill: muted, style: \"italic\", {})", text(t(lang, "No departures in this window.")))
             } else {
                 let rows: Vec<String> = b
                     .departures
@@ -239,7 +240,7 @@ fn render(boards: &[Board], window: &str) -> Output {
                     .map(|d| {
                         digest.push_str(&format!("\n{} {} {} → {}", b.stop, d.time, d.line, d.destination));
                         let dest = if d.cancelled {
-                            format!("strike({}) + text(fill: muted, {})", text(&d.destination), text(" cancelled"))
+                            format!("strike({}) + text(fill: muted, {})", text(&d.destination), text(t(lang, " cancelled")))
                         } else {
                             text(&d.destination)
                         };
@@ -343,11 +344,25 @@ mod tests {
                 error: Some("stop \"Nowhere\" not found".into()),
             },
         ];
-        let out = render(&boards, "07:00-09:00");
+        let out = render(&boards, "07:00-09:00", "en");
         assert!(out.typst.contains("grid(columns: 2"));
         assert!(out.typst.contains("strike(\"Old Town\")"));
         assert!(out.typst.contains("\"Nowhere #1\""), "names are escaped");
         assert!(out.digest.contains("Example Square 07:02 12 → Harbour"), "{}", out.digest);
         assert!(out.digest.contains("Nowhere #1: could not load"));
+        let es = render(&boards, "07:00-09:00", "es");
+        assert!(
+            es.typst.contains("\" cancelado\"") && es.typst.contains("No se pudo cargar: "),
+            "{}",
+            es.typst
+        );
+    }
+
+    #[test]
+    fn stop_search_asks_for_the_publication_language() {
+        let req =
+            geocode(reqwest::Client::new().get("https://api.example/v1/geocode"), "Plaza Mayor", "es-ES");
+        let url = req.build().unwrap().url().to_string();
+        assert!(url.ends_with("?text=Plaza+Mayor&type=STOP&language=es"), "{url}");
     }
 }

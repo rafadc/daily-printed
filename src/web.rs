@@ -186,6 +186,10 @@ fn from_form(f: &HashMap<String, String>, old: &Config) -> (Config, HashMap<Stri
     let on = |k: &str| f.contains_key(k);
     let mut cfg = Config {
         title: s("title"),
+        language: match s("language") {
+            l if crate::i18n::LANGUAGES.iter().any(|x| x.code == l) => l,
+            _ => old.language.clone(),
+        },
         pages: s("pages").parse().unwrap_or(old.pages).clamp(1, 20),
         ..old.clone()
     };
@@ -208,7 +212,10 @@ fn from_form(f: &HashMap<String, String>, old: &Config) -> (Config, HashMap<Stri
         let mut sec = old_section.clone();
         sec.page = s(&p("page")).parse().unwrap_or(sec.page);
         if let Some(w) = widgets::find(&sec.widget) {
-            for field in w.fields() {
+            // Drop keys the widget no longer has (e.g. the old per-section `language`).
+            let fields = w.fields();
+            sec.settings.retain(|k, _| fields.iter().any(|f| f.key == k));
+            for field in fields {
                 let name = p(&format!("f_{}", field.key));
                 if let FieldKind::Secret = field.kind {
                     match secret_from_form(f, &name, widgets::get_str(&sec.settings, field.key)) {
@@ -470,12 +477,17 @@ fn settings_html(cfg: &Config, printers: Result<Vec<String>>, notice: Notice, dr
         "paper",
         "Settings",
         "Newspaper",
-        "The masthead and the size of each edition.",
+        "The masthead, the language of the printed edition and its size.",
         false,
     );
+    let languages: String = crate::i18n::LANGUAGES
+        .iter()
+        .map(|l| format!("<option value={}{}>{}</option>", l.code, selected(l.code == cfg.language), l.name))
+        .collect();
     let _ = write!(
         h,
         "<label class=f>Name <input name=title value=\"{}\"></label>\
+         <label class=f>Language <select name=language>{languages}</select></label>\
          <label class=f>Number of pages <input type=number name=pages min=1 max=20 value={pages}></label></div>",
         esc(&cfg.title),
     );
@@ -818,6 +830,7 @@ mod tests {
         };
         let f: HashMap<String, String> = [
             ("title", "My Paper"),
+            ("language", "es"),
             ("pages", "2"),
             ("s0_page", "1"),
             ("s0_order", "2"),
@@ -836,12 +849,37 @@ mod tests {
         let (cfg, errors) = from_form(&f, &old);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(cfg.title, "My Paper");
+        assert_eq!(cfg.language, "es");
         assert!(cfg.printer.color && !cfg.printer.duplex);
         assert_eq!(cfg.sections.len(), 2);
         assert_eq!((cfg.sections[0].widget.as_str(), cfg.sections[0].page), ("weather", 2));
         assert_eq!(cfg.sections[0].settings["location"].as_str(), Some("Springfield"));
         assert_eq!(cfg.sections[1].settings["count"].as_integer(), Some(5));
         assert_eq!(cfg.sections[1].settings["summaries"].as_bool(), Some(false)); // unchecked box
+    }
+
+    #[test]
+    fn language_is_a_select_and_old_widget_keys_are_dropped_on_save() {
+        let mut settings = toml::Table::new();
+        settings.insert("language".into(), "es".into()); // puzzles used to have its own
+        let old = Config {
+            language: "es".into(),
+            sections: vec![Section { widget: "puzzles".into(), page: 1, settings }],
+            ..Default::default()
+        };
+        let html = settings_html(&old, Ok(vec![]), Notice::default(), false);
+        assert!(html.contains("<select name=language><option value=en>English</option><option value=es selected>Spanish</option>"), "{html}");
+        let form = |lang: &str| -> HashMap<String, String> {
+            [("title", "X"), ("language", lang), ("s0_page", "1")]
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect()
+        };
+        let (cfg, errors) = from_form(&form("en"), &old);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(cfg.language, "en");
+        assert!(!cfg.sections[0].settings.contains_key("language"));
+        assert_eq!(from_form(&form("klingon"), &old).0.language, "es"); // not offered: keep
     }
 
     #[test]

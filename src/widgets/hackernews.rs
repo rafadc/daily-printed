@@ -1,4 +1,5 @@
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, text};
+use crate::i18n::{self, tf};
 use crate::llm::Llm;
 use anyhow::Result;
 use async_trait::async_trait;
@@ -55,7 +56,7 @@ impl Widget for HackerNews {
         if stories.is_empty() {
             anyhow::bail!("could not load any story");
         }
-        Ok(render(&stories))
+        Ok(render(&stories, ctx.lang))
     }
 }
 
@@ -78,7 +79,7 @@ async fn story(id: u64, summaries: bool, ctx: &Ctx<'_>) -> Option<Story> {
             _ => None,
         };
         match extract {
-            Some(e) => summarize(&title, &e, ctx.llm).await,
+            Some(e) => summarize(&title, &e, ctx.llm, ctx.lang).await,
             None => None,
         }
     };
@@ -104,14 +105,17 @@ async fn fetch_page(http: &reqwest::Client, url: &str) -> Option<String> {
     tokio::time::timeout(PAGE_TIMEOUT, res.text()).await.ok()?.ok()
 }
 
-async fn summarize(title: &str, e: &Extract, llm: Option<&dyn Llm>) -> Option<String> {
+async fn summarize(title: &str, e: &Extract, llm: Option<&dyn Llm>, lang: &str) -> Option<String> {
     if let Some(llm) = llm.filter(|_| e.body.len() >= 200) {
         let article: String = e.body.chars().take(8000).collect();
         let prompt = format!("Title: {title}\n\nArticle text:\n{article}");
         match llm
             .complete(
-                "You write for a printed newspaper. Summarize the article in 2-3 plain sentences. \
-                 No preamble, no markdown.",
+                &format!(
+                    "You write for a printed newspaper. Summarize the article in 2-3 plain sentences. \
+                     No preamble, no markdown.{}",
+                    i18n::write_in(lang)
+                ),
                 &prompt,
                 300,
             )
@@ -185,13 +189,13 @@ pub(super) fn truncate(s: &str, max: usize) -> String {
     format!("{word}…")
 }
 
-fn render(stories: &[Story]) -> Output {
+fn render(stories: &[Story], lang: &str) -> Output {
     let blocks: Vec<(usize, String)> = stories
         .iter()
         .enumerate()
         .map(|(i, s)| {
             let size = if i == 0 { "14pt" } else { "11pt" };
-            let meta = format!("{} · {} points · {} comments", s.domain, s.points, s.comments);
+            let meta = tf(lang, "{} · {} points · {} comments", &[&s.domain, &s.points, &s.comments]);
             let summary =
                 s.summary.as_deref().map_or(String::new(), |sum| format!("parbreak(); {}", text(sum)));
             let block = format!(
@@ -313,5 +317,15 @@ mod tests {
     #[test]
     fn ask_hn_text_is_stripped() {
         assert_eq!(html_to_text("Hi <i>there</i><p>second &amp; para"), "Hi there second & para");
+    }
+
+    #[tokio::test]
+    async fn llm_summary_is_asked_in_the_publication_language() {
+        let llm = crate::widgets::tests::RecordingLlm::default();
+        let e = Extract { meta: None, body: "word ".repeat(60) };
+        assert_eq!(summarize("A title", &e, Some(&llm), "es").await.as_deref(), Some("summary"));
+        assert!(llm.systems()[0].ends_with("Write in Spanish."), "{:?}", llm.systems());
+        let s = Story { title: "T".into(), domain: "a.com".into(), points: 3, comments: 4, summary: None };
+        assert!(render(&[s], "es").typst.contains("a.com · 3 puntos · 4 comentarios"));
     }
 }

@@ -1,5 +1,6 @@
 //! Turns an edition into Typst source and compiles it to PDF with bundled fonts.
 
+use crate::i18n;
 use crate::widgets::text;
 use anyhow::{Result, anyhow};
 use typst_as_lib::TypstEngine;
@@ -8,6 +9,8 @@ use typst_layout::PagedDocument;
 pub struct Edition {
     pub title: String,
     pub date: String,
+    /// Publication language (BCP 47) for the fixed text and hyphenation.
+    pub lang: String,
     pub color: bool,
     /// One entry per newspaper page.
     pub pages: Vec<Vec<RenderedSection>>,
@@ -27,9 +30,9 @@ const PREAMBLE: &str = r##"
     set text(size: 7.5pt, fill: muted)
     line(length: 100%, stroke: 0.4pt + muted)
     v(-0.4em)
-    grid(columns: (1fr, 1fr), align: (left, right), edition-title + " · " + edition-date, [Page #counter(page).display()])
+    grid(columns: (1fr, 1fr), align: (left, right), edition-title + " · " + edition-date, [#(t-page) #counter(page).display()])
   })
-#set text(font: "Libertinus Serif", size: 9.5pt, lang: "en", hyphenate: true)
+#set text(font: "Libertinus Serif", size: 9.5pt, lang: edition-lang, hyphenate: true)
 #set par(justify: true, leading: 0.52em, spacing: 0.7em)
 
 #let kicker(body) = text(size: 7.5pt, weight: "bold", fill: accent, tracking: 0.06em, upper(body))
@@ -51,9 +54,9 @@ const PREAMBLE: &str = r##"
     line(length: 100%, stroke: 0.8pt)
     v(-0.6em)
     grid(columns: (1fr, auto, 1fr), align: (left, center, right),
-      text(size: 8pt, upper("Printed at home")),
+      text(size: 8pt, upper(t-printed)),
       text(size: 9pt, style: "italic", edition-date),
-      text(size: 8pt, upper("No. 1 · Free")))
+      text(size: 8pt, upper(t-issue)))
     v(-0.6em)
     line(length: 100%, stroke: 2pt + accent)
   })
@@ -66,15 +69,22 @@ const PREAMBLE: &str = r##"
   line(length: 100%, stroke: 1pt + accent)
 }
 
-#let unavailable(msg) = block(inset: 6pt, stroke: (left: 2pt + muted), text(fill: muted, style: "italic", "Could not load: " + msg))
+#let unavailable(msg) = block(inset: 6pt, stroke: (left: 2pt + muted), text(fill: muted, style: "italic", t-could-not-load + ": " + msg))
 "##;
 
 pub fn source(ed: &Edition) -> String {
     let accent = if ed.color { r##"rgb("#9b1c1c")"## } else { "black" };
+    let lang = &ed.lang;
     let mut src = format!(
-        "#let edition-title = {}\n#let edition-date = {}\n#let accent = {accent}\n{PREAMBLE}\n",
+        "#let edition-title = {}\n#let edition-date = {}\n#let edition-lang = {}\n#let accent = {accent}\n\
+         #let t-printed = {}\n#let t-issue = {}\n#let t-page = {}\n#let t-could-not-load = {}\n{PREAMBLE}\n",
         text(&ed.title),
-        text(&ed.date)
+        text(&ed.date),
+        text(i18n::language(lang).code),
+        text(i18n::t(lang, "Printed at home")),
+        text(i18n::t(lang, "No. 1 · Free")),
+        text(i18n::t(lang, "Page")),
+        text(i18n::t(lang, "Could not load")),
     );
     for (i, page) in ed.pages.iter().enumerate() {
         if i == 0 {
@@ -105,6 +115,7 @@ pub fn edition_pdf(ed: &mut Edition) -> Result<Vec<u8>> {
         let alone = Edition {
             title: String::new(),
             date: String::new(),
+            lang: ed.lang.clone(),
             color: false,
             pages: vec![vec![RenderedSection { title: s.title.clone(), body: s.body.clone() }]],
         };
@@ -131,6 +142,7 @@ mod tests {
         let ed = Edition {
             title: "The #Daily \"Printed\"".into(),
             date: "Saturday, 19 December 2026".into(),
+            lang: "en".into(),
             color: true,
             pages: vec![
                 vec![RenderedSection { title: "News *#x*".into(), body: Ok("#lorem(80)".into()) }],
@@ -139,5 +151,28 @@ mod tests {
         };
         let bytes = pdf(source(&ed)).unwrap();
         assert!(bytes.starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn chrome_follows_the_language() {
+        let mut ed = Edition {
+            title: "El Diario".into(),
+            date: "sábado, 19 de diciembre de 2026".into(),
+            lang: "es".into(),
+            color: false,
+            pages: vec![vec![RenderedSection { title: "Salidas".into(), body: Err("x".into()) }]],
+        };
+        let src = source(&ed);
+        for s in
+            ["\"Impreso en casa\"", "\"N.º 1 · Gratis\"", "\"Página\"", "\"No se pudo cargar\"", "= \"es\""]
+        {
+            assert!(src.contains(s), "{s} in {src}");
+        }
+        assert!(!src.contains("Printed at home"));
+        assert!(pdf(src).unwrap().starts_with(b"%PDF"));
+
+        ed.lang = "xx".into(); // unknown: English
+        let src = source(&ed);
+        assert!(src.contains("\"Printed at home\"") && src.contains("= \"en\""), "{src}");
     }
 }

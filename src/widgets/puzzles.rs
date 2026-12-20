@@ -3,6 +3,7 @@
 //! print their solutions.
 
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use crate::i18n::{t, tf};
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 use chrono::{Days, NaiveDate};
@@ -10,7 +11,6 @@ use chrono::{Days, NaiveDate};
 pub struct Puzzles;
 
 const DIFFICULTIES: &[&str] = &["easy", "medium", "hard"];
-const LANGUAGES: &[&str] = &["en", "es"];
 
 #[async_trait]
 impl Widget for Puzzles {
@@ -26,12 +26,6 @@ impl Widget for Puzzles {
             Field::new("sudoku", "Sudoku", FieldKind::Bool, true),
             Field::new("difficulty", "Sudoku difficulty", FieldKind::Select(DIFFICULTIES), "medium"),
             Field::new("wordsearch", "Word search", FieldKind::Bool, true),
-            Field::new(
-                "language",
-                "Word search language (built-in words)",
-                FieldKind::Select(LANGUAGES),
-                "en",
-            ),
             Field::new("size", "Word search size (8 to 15)", FieldKind::Number, 12),
             Field::new(
                 "words",
@@ -43,8 +37,8 @@ impl Widget for Puzzles {
         ]
     }
 
-    async fn fetch(&self, s: &toml::Table, _ctx: &Ctx<'_>) -> Result<Output> {
-        build(s, chrono::Local::now().date_naive())
+    async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
+        build(s, chrono::Local::now().date_naive(), ctx.lang)
     }
 }
 
@@ -52,8 +46,10 @@ fn flag(s: &toml::Table, key: &str) -> bool {
     s.get(key).and_then(|v| v.as_bool()).unwrap_or(true)
 }
 
-/// The whole section for `date`. Pure, so tests can pin the date.
-pub fn build(s: &toml::Table, date: NaiveDate) -> Result<Output> {
+/// The whole section for `date`, built-in words in the publication language. Pure, so tests can
+/// pin the date.
+pub fn build(s: &toml::Table, date: NaiveDate, lang: &str) -> Result<Output> {
+    let words_lang = crate::i18n::language(lang).code;
     let (want_sudoku, want_words) = (flag(s, "sudoku"), flag(s, "wordsearch"));
     if !want_sudoku && !want_words {
         bail!("no puzzle selected: enable the sudoku, the word search or both");
@@ -61,11 +57,10 @@ pub fn build(s: &toml::Table, date: NaiveDate) -> Result<Output> {
     let difficulty = get_str(s, "difficulty");
     let size = get_int(s, "size").clamp(8, 15) as usize;
     let custom: Vec<&str> = get_str(s, "words").split(',').map(str::trim).filter(|w| !w.is_empty()).collect();
-    let list: Vec<&str> =
-        if custom.is_empty() { builtin(get_str(s, "language")).to_vec() } else { custom.clone() };
-    let lang = if custom.is_empty() { get_str(s, "language") } else { "custom" };
-    let filler = if get_str(s, "language") == "es" { ALPHABET_ES } else { ALPHABET_EN };
-    let make_words = |d| word_search(d, lang, size, &list, filler);
+    let list: Vec<&str> = if custom.is_empty() { builtin(words_lang).to_vec() } else { custom.clone() };
+    let label = if custom.is_empty() { words_lang } else { "custom" };
+    let filler = if words_lang == "es" { ALPHABET_ES } else { ALPHABET_EN };
+    let make_words = |d| word_search(d, label, size, &list, filler);
 
     let mut today = vec![];
     let mut answers = vec![];
@@ -75,7 +70,7 @@ pub fn build(s: &toml::Table, date: NaiveDate) -> Result<Output> {
         let (puzzle, _) = sudoku(date, difficulty);
         today.push(format!(
             "[#kicker({}) #v(0.2em) #{}]",
-            text(&format!("Sudoku · {difficulty}")),
+            text(&tf(lang, "Sudoku · {}", &[&t(lang, difficulty)])),
             sudoku_typst(&puzzle, "0.72cm", "13pt")
         ));
         digest.push(format!("a {difficulty} sudoku"));
@@ -90,9 +85,10 @@ pub fn build(s: &toml::Table, date: NaiveDate) -> Result<Output> {
         }
         let list = ws.words.iter().map(|w| text(w)).collect::<Vec<_>>().join(", ");
         today.push(format!(
-            "[#kicker(\"Word search\") #v(0.2em) #{} #v(0.3em) \
+            "[#kicker({}) #v(0.2em) #{} #v(0.3em) \
              #grid(columns: (1fr, 1fr, 1fr), row-gutter: 0.45em, column-gutter: 0.6em, \
              ..({list},).map(w => text(size: 8.5pt, tracking: 0.05em, w)))]",
+            text(t(lang, "Word search")),
             letters_typst(&ws.grid, size, None, "0.58cm", "10pt"),
         ));
         digest.push(format!("a word search hiding {} words", ws.words.len()));
@@ -110,8 +106,9 @@ pub fn build(s: &toml::Table, date: NaiveDate) -> Result<Output> {
     if !answers.is_empty() {
         typst.push_str(&format!(
             "#v(0.6em)\n#block(breakable: false, {{ text(size: 7pt, fill: muted, style: \"italic\", \
-             \"Yesterday's solutions\"); v(0.1em); \
+             {}); v(0.1em); \
              grid(columns: {}, column-gutter: 1.2em, {}) }})\n",
+            text(t(lang, "Yesterday's solutions")),
             answers.len(),
             answers.join(", ")
         ));
@@ -492,7 +489,7 @@ mod tests {
 
     #[test]
     fn section_renders_to_pdf_with_solutions() {
-        let out = build(&settings(&[("language", "es".into())]), day()).unwrap();
+        let out = build(&settings(&[]), day(), "en").unwrap();
         assert!(out.typst.contains("Yesterday's solutions"));
         assert!(
             out.typst.contains("#table(") && out.typst.contains("#block("),
@@ -504,13 +501,28 @@ mod tests {
     }
 
     #[test]
+    fn spanish_edition_hides_spanish_words() {
+        // An old per-section language key is ignored: the publication language decides.
+        let s = settings(&[("language", "en".into())]);
+        let out = build(&s, day(), "es").unwrap();
+        assert!(out.typst.contains("Sopa de letras") && out.typst.contains("Sudoku · media"));
+        assert!(out.typst.contains("Soluciones de ayer"));
+        let es = word_search(day(), "es", 12, builtin("es"), ALPHABET_ES);
+        for w in &es.words {
+            assert!(out.typst.contains(&format!("\"{w}\"")), "{w} in {}", out.typst);
+        }
+        assert!(!build(&s, day(), "en").unwrap().typst.contains("Sopa"));
+    }
+
+    #[test]
     fn options_change_the_section() {
         let only =
-            build(&settings(&[("wordsearch", false.into()), ("solutions", false.into())]), day()).unwrap();
+            build(&settings(&[("wordsearch", false.into()), ("solutions", false.into())]), day(), "en")
+                .unwrap();
         assert!(!only.typst.contains("Word search") && !only.typst.contains("Yesterday"));
-        let none = build(&settings(&[("wordsearch", false.into()), ("sudoku", false.into())]), day());
+        let none = build(&settings(&[("wordsearch", false.into()), ("sudoku", false.into())]), day(), "en");
         assert!(none.err().unwrap().to_string().contains("no puzzle selected"));
-        let bad = build(&settings(&[("sudoku", false.into()), ("words", "a, bb, 1234".into())]), day());
+        let bad = build(&settings(&[("sudoku", false.into()), ("words", "a, bb, 1234".into())]), day(), "en");
         assert!(bad.err().unwrap().to_string().contains("no usable words"));
         let mut s = settings(&[]);
         s.insert("difficulty".into(), "impossible".into());

@@ -2,6 +2,7 @@
 //! other sections fetched, so `edition.rs` runs it after them and calls [`write`] directly.
 
 use super::{Ctx, Field, FieldKind, Output, Widget, get_str, text};
+use crate::i18n::{self, t, tf};
 use anyhow::Result;
 use async_trait::async_trait;
 
@@ -63,21 +64,24 @@ pub async fn write(s: &toml::Table, ctx: &Ctx<'_>, page: usize, edition: &[Diges
     let picked: Vec<&Digest> = edition.iter().filter(|d| !same_page || d.page == page).collect();
     if picked.is_empty() {
         return Ok(Output {
-            typst: "#text(fill: muted, style: \"italic\", \"Nothing else in today's edition yet.\")".into(),
+            typst: format!(
+                "#text(fill: muted, style: \"italic\", {})",
+                text(t(ctx.lang, "Nothing else in today's edition yet."))
+            ),
             digest: String::new(),
         });
     }
     if let Some(llm) = ctx.llm {
         // The LLM providers set their own request timeouts.
-        match llm.complete(&system(s), &prompt(&picked), 900).await {
+        match llm.complete(&system(s, ctx.lang), &prompt(&picked), 900).await {
             Ok(t) => return Ok(column(&t)),
             Err(e) => eprintln!("editorial: LLM failed, printing the plain list: {e:#}"),
         }
     }
-    Ok(contents(&picked, page))
+    Ok(contents(&picked, page, ctx.lang))
 }
 
-fn system(s: &toml::Table) -> String {
+fn system(s: &toml::Table, lang: &str) -> String {
     let words = match get_str(s, "length") {
         "long" => "220-300",
         "medium" => "130-180",
@@ -92,7 +96,8 @@ fn system(s: &toml::Table) -> String {
         "You are the editor of a small personal newspaper printed every morning. Write the opening \
          editorial column ({words} words) tying together the most interesting items of today's \
          sections below. {tone} Plain prose in short paragraphs: no headings, no markdown, no lists. \
-         Only mention things that are in the sections."
+         Only mention things that are in the sections.{}",
+        i18n::write_in(lang)
     )
 }
 
@@ -112,12 +117,15 @@ fn column(t: &str) -> Output {
 }
 
 /// Plain mode: one line per section with its first headline.
-fn contents(picked: &[&Digest], page: usize) -> Output {
+fn contents(picked: &[&Digest], page: usize, lang: &str) -> Output {
     let items: Vec<String> = picked
         .iter()
         .map(|d| {
-            let where_ =
-                if d.page == page { String::new() } else { format!(" #text(fill: muted)[· p. {}]", d.page) };
+            let where_ = if d.page == page {
+                String::new()
+            } else {
+                format!(" #text(fill: muted)[· #{}]", text(&tf(lang, "p. {}", &[&d.page])))
+            };
             match headline(&d.digest) {
                 Some(h) => format!("[#strong({}): #{}{where_}]", text(&d.title), text(&h)),
                 None => format!("[#strong({}){where_}]", text(&d.title)),
@@ -126,7 +134,11 @@ fn contents(picked: &[&Digest], page: usize) -> Output {
         .collect();
     let lines: Vec<String> = picked.iter().map(|d| format!("- {}", d.title)).collect();
     Output {
-        typst: format!("#kicker(\"In today's edition\")\n#list(tight: true, {})", items.join(", ")),
+        typst: format!(
+            "#kicker({})\n#list(tight: true, {})",
+            text(t(lang, "In today's edition")),
+            items.join(", ")
+        ),
         digest: lines.join("\n"),
     }
 }
@@ -170,7 +182,7 @@ mod tests {
     #[async_trait]
     impl Llm for FakeLlm {
         async fn complete(&self, system: &str, prompt: &str, _: u32) -> Result<String> {
-            assert!(system.contains("Witty"), "{system}");
+            assert!(system.contains("Witty") && system.ends_with("Write in Spanish."), "{system}");
             assert!(prompt.contains("## Weather\nWeather in Exampleville"), "{prompt}");
             self.0.map(String::from).map_err(anyhow::Error::msg)
         }
@@ -188,6 +200,7 @@ mod tests {
         let ed = Edition {
             title: "Test".into(),
             date: "today".into(),
+            lang: "en".into(),
             color: false,
             pages: vec![vec![RenderedSection { title: "From the editor".into(), body: Ok(typst.into()) }]],
         };
@@ -197,7 +210,7 @@ mod tests {
     #[tokio::test]
     async fn plain_mode_lists_section_headlines() {
         let http = reqwest::Client::new();
-        let ctx = Ctx { http: &http, llm: None };
+        let ctx = Ctx { http: &http, llm: None, lang: "en" };
         let out = write(&settings(&[]), &ctx, 1, &edition()).await.unwrap();
         assert!(out.typst.contains("In today's edition"));
         assert!(out.typst.contains(
@@ -218,14 +231,15 @@ mod tests {
         let http = reqwest::Client::new();
         let s = settings(&[("tone", "witty")]);
         let llm = FakeLlm(Ok("A *quiet* day, #at home.\n\nTea at four."));
-        let out = write(&s, &Ctx { http: &http, llm: Some(&llm) }, 1, &edition()).await.unwrap();
+        let out = write(&s, &Ctx { http: &http, llm: Some(&llm), lang: "es" }, 1, &edition()).await.unwrap();
         assert!(out.typst.contains(r##"#"A *quiet* day, #at home.""##), "{}", out.typst);
         assert!(out.typst.contains("columns(2"));
         compiles(&out.typst);
 
         let broken = FakeLlm(Err("rate limited"));
-        let out = write(&s, &Ctx { http: &http, llm: Some(&broken) }, 1, &edition()).await.unwrap();
-        assert!(out.typst.contains("In today's edition"));
+        let out =
+            write(&s, &Ctx { http: &http, llm: Some(&broken), lang: "es" }, 1, &edition()).await.unwrap();
+        assert!(out.typst.contains("En la edición de hoy") && out.typst.contains("pág. 2"), "{}", out.typst);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use crate::i18n::{self, t, tf};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -31,7 +32,7 @@ impl Widget for Weather {
                     let name = get_str(s, "location");
                     (lat, lon, if name.is_empty() { format!("{lat:.2}, {lon:.2}") } else { name.to_string() })
                 }
-                _ => geocode(ctx.http, get_str(s, "location")).await?,
+                _ => geocode(ctx.http, get_str(s, "location"), ctx.lang).await?,
             };
         let units = get_str(s, "units");
         let url = format!(
@@ -42,11 +43,20 @@ impl Widget for Weather {
         );
         let body = ctx.http.get(url).send().await?.error_for_status()?.text().await?;
         let day = parse(&body)?;
-        Ok(render(&place, &day, get_int(s, "step").clamp(1, 6) as usize))
+        Ok(render(&place, &day, get_int(s, "step").clamp(1, 6) as usize, ctx.lang))
     }
 }
 
-async fn geocode(http: &reqwest::Client, name: &str) -> Result<(f64, f64, String)> {
+/// Place search, with names in the publication language.
+fn geocode_request(http: &reqwest::Client, name: &str, lang: &str) -> reqwest::RequestBuilder {
+    http.get("https://geocoding-api.open-meteo.com/v1/search").query(&[
+        ("name", name.trim()),
+        ("count", "1"),
+        ("language", i18n::language(lang).code),
+    ])
+}
+
+async fn geocode(http: &reqwest::Client, name: &str, lang: &str) -> Result<(f64, f64, String)> {
     if name.trim().is_empty() {
         bail!("set a location name or latitude/longitude");
     }
@@ -61,14 +71,7 @@ async fn geocode(http: &reqwest::Client, name: &str) -> Result<(f64, f64, String
         longitude: f64,
         country: Option<String>,
     }
-    let res: Res = http
-        .get("https://geocoding-api.open-meteo.com/v1/search")
-        .query(&[("name", name.trim()), ("count", "1")])
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    let res: Res = geocode_request(http, name, lang).send().await?.error_for_status()?.json().await?;
     let p = res
         .results
         .and_then(|r| r.into_iter().next())
@@ -175,7 +178,7 @@ pub fn condition(code: u8) -> &'static str {
     }
 }
 
-fn render(place: &str, day: &Day, step: usize) -> Output {
+fn render(place: &str, day: &Day, step: usize, lang: &str) -> Output {
     let deg = day.unit.trim_start_matches('°').chars().next().map_or("°".into(), |c| format!("°{c}"));
     let hours: Vec<&Hour> = day.hours.iter().step_by(step).collect();
     // Most common daytime condition makes the headline.
@@ -188,12 +191,10 @@ fn render(place: &str, day: &Day, step: usize) -> Output {
     }
     let headline = counts.iter().max_by_key(|(_, n)| *n).map_or("—", |(c, _)| c);
     let rain = day.hours.iter().map(|h| h.precip).max().unwrap_or(0);
-    let summary = format!(
-        "{headline} · High {}{deg} · Low {}{deg} · Max chance of rain {rain}% · Sunrise {} · Sunset {}",
-        round(day.max),
-        round(day.min),
-        day.sunrise,
-        day.sunset
+    let summary = tf(
+        lang,
+        "{} · High {}{} · Low {}{} · Max chance of rain {}% · Sunrise {} · Sunset {}",
+        &[&t(lang, headline), &round(day.max), &deg, &round(day.min), &deg, &rain, &day.sunrise, &day.sunset],
     );
 
     let span = (day.max - day.min).max(1.0);
@@ -226,7 +227,7 @@ fn render(place: &str, day: &Day, step: usize) -> Output {
             text(&format!("{}{deg}", round(h.temp)))
         )),
         rain = cells(&|h| format!("#text(size: 8pt, {})", text(&format!("☂ {}%", h.precip)))),
-        cond = cells(&|h| format!("#text(size: 7pt, fill: muted, {})", text(h.condition))),
+        cond = cells(&|h| format!("#text(size: 7pt, fill: muted, {})", text(t(lang, h.condition)))),
     );
     Output { typst, digest: format!("Weather in {place}: {summary}") }
 }
@@ -269,8 +270,20 @@ mod tests {
 
     #[test]
     fn renders_summary() {
-        let out = render("Exampleville", &parse(FIXTURE).unwrap(), 3);
+        let out = render("Exampleville", &parse(FIXTURE).unwrap(), 3, "en");
         assert!(out.digest.contains("High 12°C · Low 3°C"), "{}", out.digest);
         assert!(out.typst.contains("table(columns: 8"));
+        let es = render("Exampleville", &parse(FIXTURE).unwrap(), 3, "es");
+        assert!(es.digest.contains("Máx. 12°C · Mín. 3°C"), "{}", es.digest);
+    }
+
+    #[test]
+    fn place_search_asks_for_the_publication_language() {
+        let url = geocode_request(&reqwest::Client::new(), " Springfield ", "es")
+            .build()
+            .unwrap()
+            .url()
+            .to_string();
+        assert!(url.ends_with("?name=Springfield&count=1&language=es"), "{url}");
     }
 }

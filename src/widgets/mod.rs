@@ -61,6 +61,8 @@ pub struct Ctx<'a> {
     pub http: &'a reqwest::Client,
     /// `None` in plain mode.
     pub llm: Option<&'a dyn Llm>,
+    /// Publication language, a BCP 47 code. Fixed text goes through `crate::i18n`.
+    pub lang: &'a str,
 }
 
 pub struct Output {
@@ -181,6 +183,24 @@ pub fn text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers "summary" and keeps every system prompt it was given.
+    #[derive(Default)]
+    pub struct RecordingLlm(std::sync::Mutex<Vec<String>>);
+
+    impl RecordingLlm {
+        pub fn systems(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl Llm for RecordingLlm {
+        async fn complete(&self, system: &str, _: &str, _: u32) -> Result<String> {
+            self.0.lock().unwrap().push(system.to_string());
+            Ok("summary".into())
+        }
+    }
 
     #[test]
     fn text_escapes_typst_strings() {

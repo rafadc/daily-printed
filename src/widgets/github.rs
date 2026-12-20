@@ -1,4 +1,5 @@
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use crate::i18n::{self, t, tf};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -51,10 +52,10 @@ impl Widget for GitHub {
         let mut blocks = vec![];
         let mut note = None;
         if personal && token.is_empty() {
-            note = Some("Add a GitHub token to see your pull requests and issues.");
+            note = Some(t(ctx.lang, "Add a GitHub token to see your pull requests and issues."));
         } else if personal {
             let body = graphql(ctx.http, &token, max).await?;
-            let me = parse_viewer(&body)?;
+            let me = parse_viewer(&body, ctx.lang)?;
             if on("show_reviews") {
                 blocks.push(me.reviews);
             }
@@ -70,12 +71,12 @@ impl Widget for GitHub {
             let lists = futures::future::join_all(repos.iter().map(|r| releases(ctx.http, &token, r))).await;
             let mut items = vec![];
             for (repo, list) in repos.iter().zip(lists) {
-                match list.and_then(|body| parse_releases(repo, &body, since)) {
+                match list.and_then(|body| parse_releases(repo, &body, since, ctx.lang)) {
                     Ok(rs) => items.extend(rs),
                     // One broken repo must not hide the others.
                     Err(e) => items.push(Item {
                         reference: repo.clone(),
-                        title: "Could not load releases".into(),
+                        title: t(ctx.lang, "Could not load releases").into(),
                         meta: format!("{e:#}"),
                         alert: true,
                         date: None,
@@ -88,7 +89,7 @@ impl Widget for GitHub {
         for b in &mut blocks {
             b.items.truncate(max as usize);
         }
-        Ok(render(&blocks, note))
+        Ok(render(&blocks, note, ctx.lang))
     }
 }
 
@@ -229,7 +230,7 @@ pub struct Viewer {
     issues: Block,
 }
 
-fn parse_viewer(body: &str) -> Result<Viewer> {
+fn parse_viewer(body: &str, lang: &str) -> Result<Viewer> {
     #[derive(Deserialize)]
     struct Res {
         data: Option<Data>,
@@ -250,20 +251,18 @@ fn parse_viewer(body: &str) -> Result<Viewer> {
         let msg = res.errors.and_then(|e| e.into_iter().next()).map_or("no data".into(), |m| m.message);
         bail!("GitHub: {msg}");
     };
-    let block = |heading, s: Search, item: fn(Node) -> Item| Block {
+    let block = |heading, s: Search, item: &dyn Fn(Node) -> Item| Block {
         heading,
         total: s.issue_count,
         // Search nodes for other types come back as `{}`; they never parse into `Node`.
         items: s.nodes.into_iter().map(item).collect(),
     };
     Ok(Viewer {
-        reviews: block("Awaiting your review", d.reviews, |n| {
-            let by = n.author.as_ref().map_or("ghost", |a| &a.login).to_string();
-            Item {
-                meta: if n.is_draft { format!("by {by} · draft") } else { format!("by {by}") }, ..item(n)
-            }
+        reviews: block("Awaiting your review", d.reviews, &|n| {
+            let by = tf(lang, "by {}", &[&n.author.as_ref().map_or("ghost", |a| &a.login)]);
+            Item { meta: if n.is_draft { format!("{by} · {}", t(lang, "draft")) } else { by }, ..item(n) }
         }),
-        mine: block("Your pull requests", d.mine, |n| {
+        mine: block("Your pull requests", d.mine, &|n| {
             let ci = n
                 .commits
                 .as_ref()
@@ -286,14 +285,13 @@ fn parse_viewer(body: &str) -> Result<Viewer> {
             if n.is_draft {
                 meta.push("draft");
             }
-            Item { meta: meta.join(" · "), alert: failing || review == Some("changes requested"), ..item(n) }
+            let alert = failing || review == Some("changes requested");
+            Item { meta: meta.iter().map(|m| t(lang, m)).collect::<Vec<_>>().join(" · "), alert, ..item(n) }
         }),
-        issues: block("Assigned issues", d.issues, |n| Item {
-            meta: n
-                .updated_at
-                .as_deref()
-                .and_then(date)
-                .map_or(String::new(), |d| format!("updated {}", d.format("%-d %b"))),
+        issues: block("Assigned issues", d.issues, &|n| Item {
+            meta: n.updated_at.as_deref().and_then(date).map_or(String::new(), |d| {
+                tf(lang, "updated {}", &[&i18n::date(lang, d.naive_utc(), "%-d %b")])
+            }),
             ..item(n)
         }),
     })
@@ -314,7 +312,7 @@ fn date(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
 }
 
-fn parse_releases(repo: &str, body: &str, since: DateTime<Utc>) -> Result<Vec<Item>> {
+fn parse_releases(repo: &str, body: &str, since: DateTime<Utc>, lang: &str) -> Result<Vec<Item>> {
     #[derive(Deserialize)]
     struct Release {
         tag_name: String,
@@ -330,9 +328,9 @@ fn parse_releases(repo: &str, body: &str, since: DateTime<Utc>) -> Result<Vec<It
         .filter_map(|r| Some((r.published_at.as_deref().and_then(date)?, r)))
         .filter(|(d, _)| *d >= since)
         .map(|(date, r)| {
-            let mut meta = format!("{} · {}", r.tag_name, date.format("%-d %b"));
+            let mut meta = format!("{} · {}", r.tag_name, i18n::date(lang, date.naive_utc(), "%-d %b"));
             if r.prerelease {
-                meta.push_str(" · pre-release");
+                meta = format!("{meta} · {}", t(lang, "pre-release"));
             }
             Item {
                 reference: repo.to_string(),
@@ -345,20 +343,23 @@ fn parse_releases(repo: &str, body: &str, since: DateTime<Utc>) -> Result<Vec<It
         .collect())
 }
 
-fn render(blocks: &[Block], note: Option<&str>) -> Output {
+fn render(blocks: &[Block], note: Option<&str>, lang: &str) -> Output {
     let typst_block = |b: &Block| {
         let count = if b.total > b.items.len() as i64 {
-            format!("{} of {}", b.items.len(), b.total)
+            tf(lang, "{} of {}", &[&b.items.len(), &b.total])
         } else {
             b.total.to_string()
         };
         let mut out = format!(
             "#block(below: 0.9em, {{ set par(spacing: 0.35em); kicker({}); h(0.4em); text(size: 7.5pt, fill: muted, {}); parbreak();",
-            text(b.heading),
+            text(t(lang, b.heading)),
             text(&count)
         );
         if b.items.is_empty() {
-            out.push_str(" text(fill: muted, style: \"italic\", \"Nothing here.\");");
+            out.push_str(&format!(
+                " text(fill: muted, style: \"italic\", {});",
+                text(t(lang, "Nothing here."))
+            ));
         }
         for i in &b.items {
             let meta = if i.alert {
@@ -408,7 +409,7 @@ mod tests {
 
     #[test]
     fn parses_search_blocks_with_ci_and_reviews() {
-        let v = parse_viewer(VIEWER).unwrap();
+        let v = parse_viewer(VIEWER, "en").unwrap();
         assert_eq!(v.reviews.total, 3);
         assert_eq!(v.reviews.items[0].reference, "example-org/widgets#42");
         assert_eq!(v.reviews.items[0].meta, "by alice-example");
@@ -428,15 +429,16 @@ mod tests {
 
     #[test]
     fn graphql_errors_become_messages() {
-        let e = parse_viewer(r#"{"data": null, "errors": [{"message": "Bad credentials"}]}"#).unwrap_err();
+        let e =
+            parse_viewer(r#"{"data": null, "errors": [{"message": "Bad credentials"}]}"#, "en").unwrap_err();
         assert_eq!(e.to_string(), "GitHub: Bad credentials");
-        assert!(parse_viewer("<html>").is_err());
+        assert!(parse_viewer("<html>", "en").is_err());
     }
 
     #[test]
     fn keeps_recent_published_releases_only() {
         let since = "2026-12-10T00:00:00Z".parse().unwrap();
-        let rs = parse_releases("example-org/tool", RELEASES, since).unwrap();
+        let rs = parse_releases("example-org/tool", RELEASES, since, "en").unwrap();
         let got: Vec<(&str, &str)> = rs.iter().map(|r| (r.title.as_str(), r.meta.as_str())).collect();
         // The draft and the release from November are left out; an empty name falls back to the tag.
         assert_eq!(
@@ -462,21 +464,27 @@ mod tests {
 
     #[test]
     fn renders_blocks_in_two_columns_with_escaped_text() {
-        let mut v = parse_viewer(VIEWER).unwrap();
+        let mut v = parse_viewer(VIEWER, "en").unwrap();
         v.mine.items.truncate(2);
-        let out = render(&[v.reviews, v.mine], Some("note"));
+        let out = render(&[v.reviews, v.mine], Some("note"), "en");
         assert!(out.typst.starts_with("#grid(columns: (1fr, 1fr)"));
         assert!(out.typst.contains(r#""2 of 3""#), "{}", out.typst);
         assert!(out.typst.contains(r#"fill: accent, "CI failing""#));
         assert!(out.typst.contains(r#"Fix \"quotes\" #and *markup*"#));
         assert!(out.digest.contains("example-org/widgets#42"));
-        let empty = render(&[Block { heading: "New releases", total: 0, items: vec![] }], None);
+        let empty = render(&[Block { heading: "New releases", total: 0, items: vec![] }], None, "en");
         assert!(empty.typst.contains("Nothing here."));
+        let es = render(&[Block { heading: "New releases", total: 0, items: vec![] }], None, "es");
+        assert!(es.typst.contains("\"Nuevas versiones\"") && es.typst.contains("Nada por aquí."));
+        let v = parse_viewer(VIEWER, "es").unwrap();
+        assert_eq!(v.reviews.items[1].meta, "de bob-example · borrador");
+        assert_eq!(v.issues.items[0].meta, "actualizada el 17 dic");
         // Both snippets must compile as Typst.
         for body in [out.typst, empty.typst] {
             let ed = crate::render::Edition {
                 title: "T".into(),
                 date: "D".into(),
+                lang: "en".into(),
                 color: false,
                 pages: vec![vec![crate::render::RenderedSection { title: "GitHub".into(), body: Ok(body) }]],
             };
