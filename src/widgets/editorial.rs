@@ -1,5 +1,5 @@
-//! A short opening column about the rest of the edition. Unlike other widgets it reads what the
-//! other sections fetched, so `edition.rs` runs it after them and calls [`write`] directly.
+//! A short opening column about the rest of the issue. Unlike other widgets it reads what the
+//! other sections fetched, so `issue.rs` runs it after them and calls [`write`] directly.
 
 use super::{Ctx, Field, FieldKind, Output, Widget, get_str, text};
 use crate::i18n::{self, t, tf};
@@ -10,7 +10,7 @@ pub const ID: &str = "editorial";
 
 pub struct Editorial;
 
-/// What another section of the edition printed, as the editorial sees it.
+/// What another section of the issue printed, as the editorial sees it.
 pub struct Digest {
     /// 1-based page the section is on.
     pub page: usize,
@@ -51,22 +51,22 @@ impl Widget for Editorial {
         ]
     }
 
-    /// Only reached without an edition around it; the edition calls [`write`].
+    /// Only reached without an issue around it; the issue calls [`write`].
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
         write(s, ctx, 1, &[]).await
     }
 }
 
-/// Write the column about `edition` for an editorial placed on `page`. With an LLM it's prose;
-/// without one (or if it fails) it's an "In today's edition" list of the sections.
-pub async fn write(s: &toml::Table, ctx: &Ctx<'_>, page: usize, edition: &[Digest]) -> Result<Output> {
+/// Write the column about `issue` for an editorial placed on `page`. With an LLM it's prose;
+/// without one (or if it fails) it's an "In today's issue" list of the sections.
+pub async fn write(s: &toml::Table, ctx: &Ctx<'_>, page: usize, issue: &[Digest]) -> Result<Output> {
     let same_page = get_str(s, "scope") == "this page";
-    let picked: Vec<&Digest> = edition.iter().filter(|d| !same_page || d.page == page).collect();
+    let picked: Vec<&Digest> = issue.iter().filter(|d| !same_page || d.page == page).collect();
     if picked.is_empty() {
         return Ok(Output {
             typst: format!(
                 "#text(fill: muted, style: \"italic\", {})",
-                text(t(ctx.lang, "Nothing else in today's edition yet."))
+                text(t(ctx.lang, "Nothing else in today's issue yet."))
             ),
             digest: String::new(),
         });
@@ -136,7 +136,7 @@ fn contents(picked: &[&Digest], page: usize, lang: &str) -> Output {
     Output {
         typst: format!(
             "#kicker({})\n#list(tight: true, {})",
-            text(t(lang, "In today's edition")),
+            text(t(lang, "In today's issue")),
             items.join(", ")
         ),
         digest: lines.join("\n"),
@@ -157,10 +157,10 @@ fn headline(digest: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::llm::Llm;
-    use crate::render::{self, Edition, RenderedSection};
+    use crate::render::{self, Issue, RenderedSection};
 
     /// Digests as the hackernews and weather widgets write them.
-    fn edition() -> Vec<Digest> {
+    fn issue() -> Vec<Digest> {
         vec![
             Digest {
                 page: 1,
@@ -197,7 +197,7 @@ mod tests {
     }
 
     fn compiles(typst: &str) {
-        let ed = Edition {
+        let ed = Issue {
             title: "Test".into(),
             date: "today".into(),
             lang: "en".into(),
@@ -211,17 +211,17 @@ mod tests {
     async fn plain_mode_lists_section_headlines() {
         let http = reqwest::Client::new();
         let ctx = Ctx { http: &http, llm: None, lang: "en" };
-        let out = write(&settings(&[]), &ctx, 1, &edition()).await.unwrap();
-        assert!(out.typst.contains("In today's edition"));
+        let out = write(&settings(&[]), &ctx, 1, &issue()).await.unwrap();
+        assert!(out.typst.contains("In today's issue"));
         assert!(out.typst.contains(
             r#"#strong("Hacker News"): #"A tiny printer driver in 500 lines (example.com): Notes"#
         ));
         assert!(out.typst.contains("p. 2"), "other pages are marked: {}", out.typst);
         compiles(&out.typst);
 
-        let only_here = write(&settings(&[("scope", "this page")]), &ctx, 1, &edition()).await.unwrap();
+        let only_here = write(&settings(&[("scope", "this page")]), &ctx, 1, &issue()).await.unwrap();
         assert!(!only_here.typst.contains("Weather"));
-        let nothing = write(&settings(&[("scope", "this page")]), &ctx, 3, &edition()).await.unwrap();
+        let nothing = write(&settings(&[("scope", "this page")]), &ctx, 3, &issue()).await.unwrap();
         assert!(nothing.typst.contains("Nothing else"));
         compiles(&nothing.typst);
     }
@@ -231,14 +231,13 @@ mod tests {
         let http = reqwest::Client::new();
         let s = settings(&[("tone", "witty")]);
         let llm = FakeLlm(Ok("A *quiet* day, #at home.\n\nTea at four."));
-        let out = write(&s, &Ctx { http: &http, llm: Some(&llm), lang: "es" }, 1, &edition()).await.unwrap();
+        let out = write(&s, &Ctx { http: &http, llm: Some(&llm), lang: "es" }, 1, &issue()).await.unwrap();
         assert!(out.typst.contains(r##"#"A *quiet* day, #at home.""##), "{}", out.typst);
         assert!(out.typst.contains("columns(2"));
         compiles(&out.typst);
 
         let broken = FakeLlm(Err("rate limited"));
-        let out =
-            write(&s, &Ctx { http: &http, llm: Some(&broken), lang: "es" }, 1, &edition()).await.unwrap();
+        let out = write(&s, &Ctx { http: &http, llm: Some(&broken), lang: "es" }, 1, &issue()).await.unwrap();
         assert!(out.typst.contains("En la edición de hoy") && out.typst.contains("pág. 2"), "{}", out.typst);
     }
 

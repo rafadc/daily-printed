@@ -7,12 +7,17 @@ care about (Hacker News, the weather, …), optionally asks an LLM to summarize
 articles and write a short editorial, lays everything out as a
 newspaper-style PDF and sends it to your CUPS printer.
 
-![Settings page](docs/settings.png)
-![A printed edition](docs/edition-page-1.png)
+![The list of publications](docs/publications.png)
+![A publication's make-up page](docs/settings.png)
+![A printed issue](docs/issue-page-1.png)
 
 ## Features
 
-- **Settings page** in the browser, drawn as the paper's make-up: each page at A4
+- **Several publications** per instance, each with its own pages, sections, language,
+  printer and print time: say a weekday morning paper and a weekend one. The first
+  screen lists them with their schedule, printer, language and last issue, and lets you
+  add, rename, duplicate and delete them.
+- **Make-up page** in the browser for each publication, drawn as the paper's make-up: each page at A4
   proportion with a block per section. Click a block to edit it or move it to another
   page. Also the number of pages, printer, duplex, color or black & white, daily print
   time and the agent. Server-rendered plain forms that work without JavaScript
@@ -31,27 +36,27 @@ newspaper-style PDF and sends it to your CUPS printer.
   - *Weather by hours*: today's hourly temperature, chance of rain and conditions,
     min/max, sunrise and sunset, from [Open-Meteo](https://open-meteo.com) (no API key).
   - *Puzzles*: a daily Sudoku (one solution, easy/medium/hard) and a word search
-    (built-in words in the edition's language, or your own list), generated locally from the
+    (built-in words in the issue's language, or your own list), generated locally from the
     date, with yesterday's solutions in small print. No network.
   - *On this day*: events, births and deaths for today's date from Wikipedia's
     ["On this day" feed](https://api.wikimedia.org/wiki/Feed_API/Reference/On_this_day)
-    (in the edition's language when Wikipedia has that feed, else English; no API key),
+    (in the issue's language when Wikipedia has that feed, else English; no API key),
     plus an optional quote of the day from a small bundled list of public-domain quotes.
   - *Markets*: a watchlist of stocks, ETFs, indices (`AAPL, ^GSPC, VWCE.DE`) and
     cryptocurrencies (`crypto:bitcoin`) with last price, daily change and a 30-day
     sparkline. Stocks come from the Yahoo Finance chart endpoint (unofficial and
     undocumented, it may break without notice), crypto from the
     [CoinGecko](https://www.coingecko.com/en/api) public API. No API keys.
-  - *Editorial*: a short opening column about the rest of the edition (all pages, or
+  - *Editorial*: a short opening column about the rest of the issue (all pages, or
     only its own page), written by the LLM in the length and tone you pick. Without an
-    LLM it prints an "In today's edition" list of each section's headline. Configs
+    LLM it prints an "In today's issue" list of each section's headline. Configs
     from before it was a widget that had "write a front-page editorial" on (with an
     LLM set up) get one at the top of page 1 automatically.
   - *Agenda*: today's events (up to three days) from one or more iCalendar feeds
     (Google Calendar's secret iCal address, Nextcloud, Fastmail, any `.ics` URL),
     with recurring events, exceptions and time zones. The feed URLs are secrets: leave
     the setting empty and set `DAILY_PRINTED_AGENDA_URLS` (space separated) instead
-    if you prefer to keep them out of `config.toml`.
+    if you prefer to keep them out of `publication.toml`.
   - *Email digest*: unread, flagged or recent messages from an IMAP folder with
     sender, subject, time and a one-line summary (LLM when configured, otherwise the
     first lines of the body). Read-only: messages are never marked as read. The
@@ -75,7 +80,7 @@ newspaper-style PDF and sends it to your CUPS printer.
     (line, destination, time; cancellations struck through), optionally only some
     lines, from the open [Transitous](https://transitous.org) API (no API key).
     Stops are found by name; times are shown in the server's time zone (`TZ`).
-- **One language for the whole edition** (English or Spanish, set under *Newspaper*):
+- **One language per publication** (English or Spanish, set under *Newspaper*):
   dates, headings and labels, the text the agent writes, Wikipedia, place and stop
   names, and the word search words. The settings page itself stays in English. See
   [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language) to add a language.
@@ -118,7 +123,7 @@ docker run -d --name daily-printed --restart unless-stopped \
   `-v /run/cups/cups.sock:/run/cups/cups.sock`.
 - `DAILY_PRINTED_PASSWORD` protects the web UI (see [Password](#password)). With
   Docker secrets, use `-e DAILY_PRINTED_PASSWORD_FILE=/run/secrets/daily_printed_password` instead.
-- Add `-e ANTHROPIC_API_KEY=...` to enable the agent without storing the key in the config.
+- Add `-e ANTHROPIC_API_KEY=...` to enable the agent without storing the key in a publication.
 
 Build it yourself with `docker build -t daily-printed .`.
 
@@ -129,13 +134,17 @@ daily-printed [--data-dir DIR] [--dry-run] <COMMAND>
 
 Commands:
   serve       Run the settings web UI and the daily print scheduler
-  print-now   Build today's edition and send it to the configured printer now
-  preview     Build today's edition and write it to a PDF file
+  print [SLUG]          Build today's issue and send it to the publication's printer now
+  preview OUT [SLUG]    Build today's issue and write it to a PDF file
 ```
+
+`print` with no slug prints the only publication, or, if there are several, every
+publication whose schedule is on. `preview` needs the slug only when there are several.
+`print-now` still works as another name for `print`.
 
 | Option / variable | Default | |
 |---|---|---|
-| `--data-dir` / `DAILY_PRINTED_DATA_DIR` | `$XDG_DATA_HOME/daily-printed` (`~/.local/share/daily-printed`) | Config and last printed edition |
+| `--data-dir` / `DAILY_PRINTED_DATA_DIR` | `$XDG_DATA_HOME/daily-printed` (`~/.local/share/daily-printed`) | Publications and their last printed issues |
 | `--bind` / `DAILY_PRINTED_BIND` | `127.0.0.1:8080` | Address for `serve` |
 | `--password` / `DAILY_PRINTED_PASSWORD` | none | Password for the web UI (`serve`); prefer the variable: flags show up in `ps` |
 | `DAILY_PRINTED_PASSWORD_FILE` | | Read the password from this file (Docker secrets) |
@@ -145,8 +154,8 @@ Commands:
 
 ### Password
 
-Set `DAILY_PRINTED_PASSWORD` and every page of the web UI (settings, preview,
-print) asks for it through the browser's login prompt (HTTP Basic auth). Any
+Set `DAILY_PRINTED_PASSWORD` and every page of the web UI (publications, settings,
+preview, print) asks for it through the browser's login prompt (HTTP Basic auth). Any
 username works; `admin` is a fine choice. Without a password the UI is open to
 anyone who can reach it, and `serve` logs a warning at startup.
 
@@ -156,8 +165,25 @@ proxy such as Caddy or nginx with TLS.
 
 ## Configuration
 
-Everything is editable from the settings page and stored in `config.toml` in the
-data dir. See [`config.example.toml`](config.example.toml) for every option.
+Everything is editable from the web UI. Each publication is stored in its own
+directory in the data dir, with the PDF of its last printed issue:
+
+```
+<data dir>/publications/<slug>/publication.toml
+<data dir>/publications/<slug>/last-issue.pdf
+```
+
+The slug comes from the title (`The Daily Printed` → `the-daily-printed`) and changes
+when you rename the publication from the list. See
+[`config.example.toml`](config.example.toml) for every option of a `publication.toml`.
+
+Upgrading from a version with a single `config.toml`: on startup it is moved, unchanged,
+into one publication (with `last-edition.pdf` as its `last-issue.pdf`), the old file is
+kept as `config.toml.migrated`, and the log says what was done. Nothing else to do,
+also with Docker and a mounted data dir.
+
+API keys from environment variables (`ANTHROPIC_API_KEY`, `DAILY_PRINTED_SPORTSDB_KEY`…)
+apply to every publication; a key stored in a publication wins.
 
 Each section is a widget instance with its own settings and a page number.
 Sections on a page are printed in order; a page whose content doesn't fit flows

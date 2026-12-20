@@ -305,7 +305,7 @@ mod tests {
         let split = render(&rows(&e, &states), &None, "en");
         assert!(split.typst.starts_with("#grid(columns: (1fr, 1fr)"), "{}", split.typst);
         for body in [out.typst, empty.typst, split.typst] {
-            let ed = crate::render::Edition {
+            let ed = crate::render::Issue {
                 title: "T".into(),
                 date: "D".into(),
                 lang: "en".into(),

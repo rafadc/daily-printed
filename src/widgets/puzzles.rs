@@ -1,5 +1,5 @@
 //! Daily pencil puzzles, generated locally (no network): a Sudoku and a word search.
-//! Everything is seeded from the date, so tomorrow's edition can rebuild today's puzzles and
+//! Everything is seeded from the date, so tomorrow's issue can rebuild today's puzzles and
 //! print their solutions.
 
 use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
@@ -501,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn spanish_edition_hides_spanish_words() {
+    fn spanish_issue_hides_spanish_words() {
         // An old per-section language key is ignored: the publication language decides.
         let s = settings(&[("language", "en".into())]);
         let out = build(&s, day(), "es").unwrap();

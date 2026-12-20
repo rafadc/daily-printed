@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(v.issues.items[0].meta, "actualizada el 17 dic");
         // Both snippets must compile as Typst.
         for body in [out.typst, empty.typst] {
-            let ed = crate::render::Edition {
+            let ed = crate::render::Issue {
                 title: "T".into(),
                 date: "D".into(),
                 lang: "en".into(),

@@ -9,7 +9,7 @@ use chrono_tz::Tz;
 use icalendar::parser::{Component, Property, read_calendar, unfold};
 use std::collections::HashSet;
 
-/// Fallback when the `urls` setting is empty, so the secret feed addresses can stay out of config.toml.
+/// Fallback when the `urls` setting is empty, so the secret feed addresses can stay out of publication.toml.
 const URLS_ENV: &str = "DAILY_PRINTED_AGENDA_URLS";
 
 pub struct Agenda;

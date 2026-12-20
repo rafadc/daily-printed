@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
-/// Fallback for the password field, so it doesn't have to live in config.toml.
+/// Fallback for the password field, so it doesn't have to live in publication.toml.
 pub const PASSWORD_ENV: &str = "DAILY_PRINTED_IMAP_PASSWORD";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const SESSION_TIMEOUT: Duration = Duration::from_secs(60);

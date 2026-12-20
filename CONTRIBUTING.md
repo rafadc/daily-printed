@@ -18,10 +18,10 @@ and never commit real configs or API keys.
 
 | File | What |
 |---|---|
-| `src/main.rs` | CLI and the daily scheduler |
-| `src/config.rs` | `config.toml` model, load/save, page layout |
-| `src/web.rs` | Settings page (axum, plain HTML forms) |
-| `src/edition.rs` | Builds an edition (fetch sections, then editorials, render) and prints it with `lp` |
+| `src/main.rs` | CLI, the legacy `config.toml` migration on startup and the daily scheduler |
+| `src/config.rs` | `Publication` model, load/save, the publications on disk (create, rename, duplicate, delete, migrate), page layout |
+| `src/web.rs` | Publication list and make-up page (axum, plain HTML forms) |
+| `src/issue.rs` | Builds an issue (fetch sections, then editorials, render) and prints it with `lp` |
 | `src/render.rs` | Typst template and PDF compilation |
 | `src/llm.rs` | `Llm` trait with Anthropic and OpenAI-compatible providers |
 | `src/widgets/` | The widget trait, registry and widgets |
@@ -42,7 +42,7 @@ pub struct Quote;
 
 #[async_trait]
 impl Widget for Quote {
-    fn id(&self) -> &'static str { "quote" }          // stored in config.toml, never change it
+    fn id(&self) -> &'static str { "quote" }          // stored in publication.toml, never change it
     fn name(&self) -> &'static str { "Quote of the day" }
 
     // Rendered as form fields on the settings page. Defaults fill missing keys.
@@ -62,7 +62,7 @@ impl Widget for Quote {
             // Typst markup. ALWAYS pass external text through `text()`, which makes a
             // Typst string literal, so `#`, `*`, `$`… in the data can't break the layout.
             typst: format!("#text(size: 14pt, style: \"italic\", {})\\\n— #{}", text(quote), text(author)),
-            // Plain text the editorial widget reads to sum up the edition.
+            // Plain text the editorial widget reads to sum up the issue.
             digest: format!("Quote: {quote} ({author})"),
         })
     }
@@ -77,7 +77,7 @@ That's it: it shows up under *Add a section* on the settings page.
 Guidelines:
 
 - Errors (and panics) from `fetch`, and Typst that fails to compile, don't break the
-  edition: the section prints "Could not load: …" instead. Settings are checked
+  issue: the section prints "Could not load: …" instead. Settings are checked
   against `fields()` (e.g. a `Select` only accepts its options) before `fetch` runs
   and when the settings form is saved. Inside a list (like stories), skip or degrade
   single items rather than failing the whole section.
@@ -87,7 +87,7 @@ Guidelines:
 - In the Typst snippet you can use `accent` (red in color mode, black in B&W),
   `muted` (grey), `kicker(..)`, `columns(..)`, `table(..)` and anything else in Typst.
   Keep it readable in black & white.
-- The edition has one language, `ctx.lang` (a BCP 47 code). Pass every fixed text you
+- An issue has one language, `ctx.lang` (a BCP 47 code). Pass every fixed text you
   print through `i18n::t(ctx.lang, "English text")` (or `i18n::tf` with `{}` arguments,
   `i18n::date` for dates) and add its translation to the tables in `src/i18n.rs`;
   missing ones fall back to English. Append `i18n::write_in(ctx.lang)` to LLM system
@@ -111,7 +111,7 @@ default. The settings page shows a password input that never contains the stored
 value; submitting it blank keeps the stored value and a "Forget stored value" box
 removes it. Never put a secret in `Output`, error messages or logs.
 
-Also accept an environment variable, so the secret can stay out of `config.toml`.
+Also accept an environment variable, so the secret can stay out of `publication.toml`.
 The stored value wins; the variable is the fallback (like the LLM API key):
 
 ```rust

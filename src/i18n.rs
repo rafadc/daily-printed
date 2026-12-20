@@ -1,4 +1,4 @@
-//! The publication language: every fixed text the printed edition shows, in one place.
+//! The publication language: every fixed text the printed issue shows, in one place.
 //!
 //! Strings are looked up by their English text, so English needs no table and a missing key
 //! falls back to English. To add a language, add one entry to [`LANGUAGES`] with its table.
@@ -135,8 +135,8 @@ const ES: &[(&str, &str)] = &[
     ("(no title)", "(sin título)"),
     ("Could not load calendar {}: {}", "No se pudo cargar el calendario {}: {}"),
     // Editorial
-    ("Nothing else in today's edition yet.", "Todavía no hay nada más en la edición de hoy."),
-    ("In today's edition", "En la edición de hoy"),
+    ("Nothing else in today's issue yet.", "Todavía no hay nada más en la edición de hoy."),
+    ("In today's issue", "En la edición de hoy"),
     ("p. {}", "pág. {}"),
     // Email
     ("unread", "sin leer"),
