@@ -1,0 +1,486 @@
+use super::{Ctx, Field, FieldKind, Output, Widget, get_int, get_str, text};
+use anyhow::{Context, Result, bail};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::json;
+use std::time::Duration;
+
+const API: &str = "https://api.github.com";
+const TOKEN_ENV: &str = "DAILY_PRINTED_GITHUB_TOKEN";
+const TIMEOUT: Duration = Duration::from_secs(15);
+
+pub struct GitHub;
+
+#[async_trait]
+impl Widget for GitHub {
+    fn id(&self) -> &'static str {
+        "github"
+    }
+    fn name(&self) -> &'static str {
+        "GitHub"
+    }
+    fn fields(&self) -> Vec<Field> {
+        vec![
+            Field::new("title", "Section title", FieldKind::Text, "GitHub"),
+            Field::new("token", "GitHub token (or DAILY_PRINTED_GITHUB_TOKEN)", FieldKind::Secret, ""),
+            Field::new("show_reviews", "Pull requests awaiting your review", FieldKind::Bool, true),
+            Field::new("show_prs", "Your open pull requests with CI status", FieldKind::Bool, true),
+            Field::new("show_issues", "Issues assigned to you", FieldKind::Bool, true),
+            Field::new("show_releases", "New releases of watched repositories", FieldKind::Bool, true),
+            Field::new("repos", "Watched repositories (owner/name, comma separated)", FieldKind::Text, ""),
+            Field::new("release_days", "Releases from the last N days", FieldKind::Number, 7),
+            Field::new("max_items", "Maximum items per block", FieldKind::Number, 5),
+        ]
+    }
+
+    async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
+        let on = |k: &str| s.get(k).and_then(|v| v.as_bool()).unwrap_or(true);
+        let max = get_int(s, "max_items").clamp(1, 20);
+        let repos = parse_repos(get_str(s, "repos"))?;
+        let token = match get_str(s, "token").trim() {
+            "" => std::env::var(TOKEN_ENV).unwrap_or_default().trim().to_string(),
+            t => t.to_string(),
+        };
+        let personal = on("show_reviews") || on("show_prs") || on("show_issues");
+        let releases_on = on("show_releases") && !repos.is_empty();
+        if token.is_empty() && !releases_on {
+            bail!("set a GitHub token in the settings or {TOKEN_ENV}, or watch some repositories");
+        }
+
+        let mut blocks = vec![];
+        let mut note = None;
+        if personal && token.is_empty() {
+            note = Some("Add a GitHub token to see your pull requests and issues.");
+        } else if personal {
+            let body = graphql(ctx.http, &token, max).await?;
+            let me = parse_viewer(&body)?;
+            if on("show_reviews") {
+                blocks.push(me.reviews);
+            }
+            if on("show_prs") {
+                blocks.push(me.mine);
+            }
+            if on("show_issues") {
+                blocks.push(me.issues);
+            }
+        }
+        if releases_on {
+            let since = Utc::now() - chrono::Duration::days(get_int(s, "release_days").clamp(1, 90));
+            let lists = futures::future::join_all(repos.iter().map(|r| releases(ctx.http, &token, r))).await;
+            let mut items = vec![];
+            for (repo, list) in repos.iter().zip(lists) {
+                match list.and_then(|body| parse_releases(repo, &body, since)) {
+                    Ok(rs) => items.extend(rs),
+                    // One broken repo must not hide the others.
+                    Err(e) => items.push(Item {
+                        reference: repo.clone(),
+                        title: "Could not load releases".into(),
+                        meta: format!("{e:#}"),
+                        alert: true,
+                        date: None,
+                    }),
+                }
+            }
+            items.sort_by_key(|i| std::cmp::Reverse(i.date));
+            blocks.push(Block { heading: "New releases", total: items.len() as i64, items });
+        }
+        for b in &mut blocks {
+            b.items.truncate(max as usize);
+        }
+        Ok(render(&blocks, note))
+    }
+}
+
+#[derive(Debug)]
+pub struct Block {
+    heading: &'static str,
+    /// Total matches on GitHub; may exceed `items.len()`.
+    total: i64,
+    items: Vec<Item>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Item {
+    /// `owner/repo#123` or `owner/repo`.
+    reference: String,
+    title: String,
+    meta: String,
+    /// Printed in the accent colour (failing CI, changes requested, load errors).
+    alert: bool,
+    date: Option<DateTime<Utc>>,
+}
+
+fn parse_repos(raw: &str) -> Result<Vec<String>> {
+    raw.split([',', '\n', ' '])
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .map(|r| {
+            let r = r.trim_start_matches("https://github.com/").trim_end_matches('/');
+            let ok = r.split('/').count() == 2
+                && r.split('/').all(|p| {
+                    !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+                });
+            if ok { Ok(r.to_string()) } else { bail!("watched repository {r:?} should look like owner/name") }
+        })
+        .collect()
+}
+
+const QUERY: &str = r#"query($n: Int!) {
+  reviews: search(type: ISSUE, first: $n, query: "is:open is:pr archived:false review-requested:@me sort:updated-desc") {
+    issueCount nodes { ... on PullRequest { number title isDraft repository { nameWithOwner } author { login } } }
+  }
+  mine: search(type: ISSUE, first: $n, query: "is:open is:pr archived:false author:@me sort:updated-desc") {
+    issueCount nodes { ... on PullRequest { number title isDraft reviewDecision repository { nameWithOwner }
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } } }
+  }
+  issues: search(type: ISSUE, first: $n, query: "is:open is:issue archived:false assignee:@me sort:updated-desc") {
+    issueCount nodes { ... on Issue { number title repository { nameWithOwner } updatedAt } }
+  }
+}"#;
+
+async fn graphql(http: &reqwest::Client, token: &str, n: i64) -> Result<String> {
+    let res = http
+        .post(format!("{API}/graphql"))
+        .bearer_auth(token)
+        .timeout(TIMEOUT)
+        .json(&json!({ "query": QUERY, "variables": { "n": n } }))
+        .send()
+        .await?;
+    if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!("GitHub rejected the token");
+    }
+    Ok(res.error_for_status()?.text().await?)
+}
+
+async fn releases(http: &reqwest::Client, token: &str, repo: &str) -> Result<String> {
+    let mut req = http
+        .get(format!("{API}/repos/{repo}/releases"))
+        .query(&[("per_page", "10")])
+        .header("Accept", "application/vnd.github+json")
+        .timeout(TIMEOUT);
+    if !token.is_empty() {
+        req = req.bearer_auth(token);
+    }
+    let res = req.send().await?;
+    if res.status() == reqwest::StatusCode::NOT_FOUND {
+        bail!("repository not found");
+    }
+    Ok(res.error_for_status()?.text().await?)
+}
+
+#[derive(Deserialize)]
+struct Search {
+    #[serde(rename = "issueCount")]
+    issue_count: i64,
+    nodes: Vec<Node>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Node {
+    number: i64,
+    title: String,
+    #[serde(default)]
+    is_draft: bool,
+    repository: Repo,
+    author: Option<Login>,
+    review_decision: Option<String>,
+    commits: Option<Commits>,
+    updated_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Repo {
+    name_with_owner: String,
+}
+
+#[derive(Deserialize)]
+struct Login {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Commits {
+    nodes: Vec<CommitNode>,
+}
+
+#[derive(Deserialize)]
+struct CommitNode {
+    commit: Commit,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Commit {
+    status_check_rollup: Option<Rollup>,
+}
+
+#[derive(Deserialize)]
+struct Rollup {
+    state: String,
+}
+
+#[derive(Debug)]
+pub struct Viewer {
+    reviews: Block,
+    mine: Block,
+    issues: Block,
+}
+
+fn parse_viewer(body: &str) -> Result<Viewer> {
+    #[derive(Deserialize)]
+    struct Res {
+        data: Option<Data>,
+        errors: Option<Vec<Msg>>,
+    }
+    #[derive(Deserialize)]
+    struct Msg {
+        message: String,
+    }
+    #[derive(Deserialize)]
+    struct Data {
+        reviews: Search,
+        mine: Search,
+        issues: Search,
+    }
+    let res: Res = serde_json::from_str(body).context("unexpected GitHub response")?;
+    let Some(d) = res.data else {
+        let msg = res.errors.and_then(|e| e.into_iter().next()).map_or("no data".into(), |m| m.message);
+        bail!("GitHub: {msg}");
+    };
+    let block = |heading, s: Search, item: fn(Node) -> Item| Block {
+        heading,
+        total: s.issue_count,
+        // Search nodes for other types come back as `{}`; they never parse into `Node`.
+        items: s.nodes.into_iter().map(item).collect(),
+    };
+    Ok(Viewer {
+        reviews: block("Awaiting your review", d.reviews, |n| {
+            let by = n.author.as_ref().map_or("ghost", |a| &a.login).to_string();
+            Item {
+                meta: if n.is_draft { format!("by {by} · draft") } else { format!("by {by}") }, ..item(n)
+            }
+        }),
+        mine: block("Your pull requests", d.mine, |n| {
+            let ci = n
+                .commits
+                .as_ref()
+                .and_then(|c| c.nodes.last())
+                .and_then(|c| c.commit.status_check_rollup.as_ref())
+                .map(|r| r.state.as_str());
+            let (ci, failing) = match ci {
+                Some("SUCCESS") => ("CI passing", false),
+                Some("FAILURE" | "ERROR") => ("CI failing", true),
+                Some("PENDING" | "EXPECTED") => ("CI running", false),
+                _ => ("no CI", false),
+            };
+            let review = match n.review_decision.as_deref() {
+                Some("APPROVED") => Some("approved"),
+                Some("CHANGES_REQUESTED") => Some("changes requested"),
+                _ => None,
+            };
+            let mut meta = vec![ci];
+            meta.extend(review);
+            if n.is_draft {
+                meta.push("draft");
+            }
+            Item { meta: meta.join(" · "), alert: failing || review == Some("changes requested"), ..item(n) }
+        }),
+        issues: block("Assigned issues", d.issues, |n| Item {
+            meta: n
+                .updated_at
+                .as_deref()
+                .and_then(date)
+                .map_or(String::new(), |d| format!("updated {}", d.format("%-d %b"))),
+            ..item(n)
+        }),
+    })
+}
+
+fn item(n: Node) -> Item {
+    Item {
+        reference: format!("{}#{}", n.repository.name_with_owner, n.number),
+        title: n.title,
+        meta: String::new(),
+        alert: false,
+        date: n.updated_at.as_deref().and_then(date),
+    }
+}
+
+/// GitHub timestamps are RFC 3339; anything else counts as unknown.
+fn date(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
+}
+
+fn parse_releases(repo: &str, body: &str, since: DateTime<Utc>) -> Result<Vec<Item>> {
+    #[derive(Deserialize)]
+    struct Release {
+        tag_name: String,
+        name: Option<String>,
+        draft: bool,
+        prerelease: bool,
+        published_at: Option<String>,
+    }
+    let list: Vec<Release> = serde_json::from_str(body).context("unexpected GitHub response")?;
+    Ok(list
+        .into_iter()
+        .filter(|r| !r.draft)
+        .filter_map(|r| Some((r.published_at.as_deref().and_then(date)?, r)))
+        .filter(|(d, _)| *d >= since)
+        .map(|(date, r)| {
+            let mut meta = format!("{} · {}", r.tag_name, date.format("%-d %b"));
+            if r.prerelease {
+                meta.push_str(" · pre-release");
+            }
+            Item {
+                reference: repo.to_string(),
+                title: r.name.filter(|n| !n.trim().is_empty()).unwrap_or(r.tag_name),
+                meta,
+                alert: false,
+                date: Some(date),
+            }
+        })
+        .collect())
+}
+
+fn render(blocks: &[Block], note: Option<&str>) -> Output {
+    let typst_block = |b: &Block| {
+        let count = if b.total > b.items.len() as i64 {
+            format!("{} of {}", b.items.len(), b.total)
+        } else {
+            b.total.to_string()
+        };
+        let mut out = format!(
+            "#block(below: 0.9em, {{ set par(spacing: 0.35em); kicker({}); h(0.4em); text(size: 7.5pt, fill: muted, {}); parbreak();",
+            text(b.heading),
+            text(&count)
+        );
+        if b.items.is_empty() {
+            out.push_str(" text(fill: muted, style: \"italic\", \"Nothing here.\");");
+        }
+        for i in &b.items {
+            let meta = if i.alert {
+                format!("text(size: 7.5pt, weight: \"bold\", fill: accent, {})", text(&i.meta))
+            } else {
+                format!("text(size: 7.5pt, fill: muted, {})", text(&i.meta))
+            };
+            out.push_str(&format!(
+                " block(breakable: false, below: 0.5em, {{ text(size: 7.5pt, fill: muted, {}); linebreak(); \
+                 par(justify: false, text(weight: \"bold\", hyphenate: false, {})); {meta} }});",
+                text(&i.reference),
+                text(&i.title)
+            ));
+        }
+        out.push_str(" })\n");
+        out
+    };
+    // Two columns: first half of the blocks left, the rest right.
+    let split = blocks.len().div_ceil(2);
+    let col = |bs: &[Block]| format!("[{}]", bs.iter().map(typst_block).collect::<String>());
+    let mut typst = format!(
+        "#grid(columns: (1fr, 1fr), column-gutter: 1.4em, {}, {})",
+        col(&blocks[..split]),
+        col(&blocks[split..])
+    );
+    if let Some(n) = note {
+        typst.push_str(&format!("\n#text(size: 7.5pt, fill: muted, style: \"italic\", {})", text(n)));
+    }
+    let digest = blocks
+        .iter()
+        .map(|b| {
+            let items: Vec<String> =
+                b.items.iter().map(|i| format!("- {}: {} ({})", i.reference, i.title, i.meta)).collect();
+            format!("{} ({}):\n{}", b.heading, b.total, items.join("\n"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Output { typst, digest: format!("GitHub\n{digest}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VIEWER: &str = include_str!("../../tests/fixtures/github-graphql.json");
+    const RELEASES: &str = include_str!("../../tests/fixtures/github-releases.json");
+
+    #[test]
+    fn parses_search_blocks_with_ci_and_reviews() {
+        let v = parse_viewer(VIEWER).unwrap();
+        assert_eq!(v.reviews.total, 3);
+        assert_eq!(v.reviews.items[0].reference, "example-org/widgets#42");
+        assert_eq!(v.reviews.items[0].meta, "by alice-example");
+        assert_eq!(v.reviews.items[1].meta, "by bob-example · draft");
+        let ci: Vec<(&str, bool)> = v.mine.items.iter().map(|i| (i.meta.as_str(), i.alert)).collect();
+        assert_eq!(
+            ci,
+            [
+                ("CI passing · approved", false),
+                ("CI failing", true),
+                ("CI running · draft", false),
+                ("no CI", false)
+            ]
+        );
+        assert_eq!(v.issues.items[0].meta, "updated 17 Dec");
+    }
+
+    #[test]
+    fn graphql_errors_become_messages() {
+        let e = parse_viewer(r#"{"data": null, "errors": [{"message": "Bad credentials"}]}"#).unwrap_err();
+        assert_eq!(e.to_string(), "GitHub: Bad credentials");
+        assert!(parse_viewer("<html>").is_err());
+    }
+
+    #[test]
+    fn keeps_recent_published_releases_only() {
+        let since = "2026-12-10T00:00:00Z".parse().unwrap();
+        let rs = parse_releases("example-org/tool", RELEASES, since).unwrap();
+        let got: Vec<(&str, &str)> = rs.iter().map(|r| (r.title.as_str(), r.meta.as_str())).collect();
+        // The draft and the release from November are left out; an empty name falls back to the tag.
+        assert_eq!(
+            got,
+            [
+                ("Tool 2.1: faster exports", "v2.1.0 · 18 Dec"),
+                ("v2.1.0-rc.1", "v2.1.0-rc.1 · 12 Dec · pre-release")
+            ]
+        );
+    }
+
+    #[test]
+    fn validates_watched_repos() {
+        assert_eq!(
+            parse_repos("example-org/tool, https://github.com/other/lib/\nthird/x.y").unwrap(),
+            ["example-org/tool", "other/lib", "third/x.y"]
+        );
+        assert!(parse_repos("").unwrap().is_empty());
+        assert!(parse_repos("just-a-name").unwrap_err().to_string().contains("owner/name"));
+        assert!(parse_repos("a/b/c").is_err());
+        assert!(parse_repos("a/b\"c").is_err());
+    }
+
+    #[test]
+    fn renders_blocks_in_two_columns_with_escaped_text() {
+        let mut v = parse_viewer(VIEWER).unwrap();
+        v.mine.items.truncate(2);
+        let out = render(&[v.reviews, v.mine], Some("note"));
+        assert!(out.typst.starts_with("#grid(columns: (1fr, 1fr)"));
+        assert!(out.typst.contains(r#""2 of 3""#), "{}", out.typst);
+        assert!(out.typst.contains(r#"fill: accent, "CI failing""#));
+        assert!(out.typst.contains(r#"Fix \"quotes\" #and *markup*"#));
+        assert!(out.digest.contains("example-org/widgets#42"));
+        let empty = render(&[Block { heading: "New releases", total: 0, items: vec![] }], None);
+        assert!(empty.typst.contains("Nothing here."));
+        // Both snippets must compile as Typst.
+        for body in [out.typst, empty.typst] {
+            let ed = crate::render::Edition {
+                title: "T".into(),
+                date: "D".into(),
+                color: false,
+                pages: vec![vec![crate::render::RenderedSection { title: "GitHub".into(), body: Ok(body) }]],
+            };
+            crate::render::pdf(crate::render::source(&ed)).unwrap();
+        }
+    }
+}

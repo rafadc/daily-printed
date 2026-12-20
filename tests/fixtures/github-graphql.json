@@ -1,0 +1,27 @@
+{
+  "data": {
+    "reviews": {
+      "issueCount": 3,
+      "nodes": [
+        {"number": 42, "title": "Add CSV export to the report page", "isDraft": false, "repository": {"nameWithOwner": "example-org/widgets"}, "author": {"login": "alice-example"}},
+        {"number": 7, "title": "Fix \"quotes\" #and *markup* in titles", "isDraft": true, "repository": {"nameWithOwner": "example-org/docs"}, "author": {"login": "bob-example"}}
+      ]
+    },
+    "mine": {
+      "issueCount": 4,
+      "nodes": [
+        {"number": 101, "title": "Cache parsed templates", "isDraft": false, "reviewDecision": "APPROVED", "repository": {"nameWithOwner": "example-org/widgets"}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}},
+        {"number": 102, "title": "Upgrade the HTTP client", "isDraft": false, "reviewDecision": "REVIEW_REQUIRED", "repository": {"nameWithOwner": "example-org/widgets"}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}},
+        {"number": 15, "title": "Sketch a dark theme", "isDraft": true, "reviewDecision": null, "repository": {"nameWithOwner": "example-org/site"}, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}},
+        {"number": 3, "title": "Typo in README", "isDraft": false, "reviewDecision": null, "repository": {"nameWithOwner": "someone/tiny-lib"}, "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]}}
+      ]
+    },
+    "issues": {
+      "issueCount": 2,
+      "nodes": [
+        {"number": 230, "title": "Printing fails when the title is empty", "repository": {"nameWithOwner": "example-org/widgets"}, "updatedAt": "2026-12-17T09:30:00Z"},
+        {"number": 18, "title": "Document the settings file", "repository": {"nameWithOwner": "example-org/docs"}, "updatedAt": "2026-12-12T16:00:00Z"}
+      ]
+    }
+  }
+}

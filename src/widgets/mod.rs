@@ -7,6 +7,7 @@ use async_trait::async_trait;
 pub mod agenda;
 pub mod editorial;
 pub mod email;
+pub mod github;
 pub mod hackernews;
 pub mod markets;
 pub mod onthisday;
@@ -28,6 +29,7 @@ pub fn registry() -> Vec<Box<dyn Widget>> {
         Box::new(rss::Rss),
         Box::new(email::Email),
         Box::new(tasks::Tasks),
+        Box::new(github::GitHub),
     ]
 }
 
