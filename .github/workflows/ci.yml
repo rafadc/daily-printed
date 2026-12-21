@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# PRs: a new push cancels the older run. Main: every run gets its own group, so none is cancelled.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
