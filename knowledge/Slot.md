@@ -11,12 +11,14 @@ timestamp: 2026-12-21
 
 # Slot
 
-A slot is the fixed box one section of a [[Publication]] fills on its page. It has a size, a quarter, a third, half or the whole of the page's content height (below the masthead or running head), and a width, the full page or one of two columns. A page's sections must fit: full-width sections stack down the page, and a run of one-column sections shares a band whose height is its taller column. Every printed [[Issue]] has exactly the configured number of pages because each section is drawn in its slot and clipped there; widgets also get the slot's room and print only what fits, dropping whole items and saying "…and N more".
+A slot is the fixed box one [[Section]] of a [[Publication]] fills on its page. It has a size, a quarter, a third, half or the whole of the page's content height (below the masthead or running head), and a width, the full page or one of two columns. A page's sections must fit: full-width sections stack down the page, and a run of one-column sections shares a band whose height is its taller column. Every printed [[Issue]] has exactly the configured number of pages because each section is drawn in its slot and clipped there; [[Widget]]s also get the slot's room and print only what fits, dropping whole items and saying "…and N more".
 
 ## Related
 
 - [[Publication]]
 - [[Issue]]
+- [[Section]]
+- [[Widget]]
 
 ## In code
 

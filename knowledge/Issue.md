@@ -10,12 +10,14 @@ timestamp: 2026-12-21
 
 # Issue
 
-An issue is one generated copy of a [[Publication]] for a given date. It is built by fetching every section of the publication and rendering each one into its [[Slot]], one PDF page per configured page and never more, which is then previewed or sent to the printer. The newest printed issue of each publication is kept in the data dir.
+An issue is one generated copy of a [[Publication]] for a given date. It is built by fetching every [[Section]] of the publication from its [[Widget]] and rendering each one into its [[Slot]], one PDF page per configured page and never more, which is then previewed or sent to the printer. The newest printed issue of each publication is kept in the data dir.
 
 ## Related
 
 - [[Publication]]
+- [[Section]]
 - [[Slot]]
+- [[Widget]]
 
 ## In code
 
