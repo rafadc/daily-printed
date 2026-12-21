@@ -62,6 +62,12 @@ pub trait Widget: Send + Sync {
     fn slot(&self) -> Slot {
         Slot::new(Size::Third, Width::Full)
     }
+    /// What the settings still lack before this section can print, e.g. "Add at least one feed
+    /// URL". The settings page shows it on the section's block; the issue only prints "not set up"
+    /// and `fetch` is not called, so setup instructions never reach paper.
+    fn setup(&self, _settings: &toml::Table) -> Option<String> {
+        None
+    }
     /// Fetch data and render it as a Typst snippet (see `render.rs` for the helpers in scope).
     /// The snippet must fit `ctx.room`: show only as much as fits, through [`fit`] or [`prose`].
     async fn fetch(&self, settings: &toml::Table, ctx: &Ctx<'_>) -> Result<Output>;
@@ -180,6 +186,11 @@ pub fn missing(fields: &[Field], settings: &toml::Table) -> Option<String> {
         f.required && settings.get(f.key).and_then(|v| v.as_str()).is_none_or(|v| v.trim().is_empty())
     })?;
     Some(format!("Fill in: {}", f.label))
+}
+
+/// A settings parse result as a [`Widget::setup`] message.
+pub fn problem<T>(r: Result<T>) -> Option<String> {
+    r.err().map(|e| format!("{e:#}"))
 }
 
 /// Section settings with every missing key filled from the field defaults.

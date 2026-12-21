@@ -5,7 +5,7 @@
 //! [`Provider`] so another source can replace it without touching the rest of the widget.
 //! Crypto data comes from the CoinGecko public API (no key needed, rate limited).
 
-use super::{Ctx, Field, FieldKind, Output, Widget, fit_n, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_n, get_str, problem, text};
 use crate::i18n::t;
 use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
@@ -42,6 +42,10 @@ impl Widget for Markets {
             Field::new("currency", "Currency for crypto prices", FieldKind::Select(CURRENCIES), "usd"),
             Field::new("sparkline", "Show 30-day sparklines", FieldKind::Bool, true),
         ]
+    }
+
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        problem(parse_tickers(get_str(s, "tickers")))
     }
 
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {

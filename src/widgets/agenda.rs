@@ -1,6 +1,6 @@
 //! Today's (and optionally the next days') events from iCalendar (.ics) feeds.
 
-use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_str, problem, text};
 use crate::i18n::{self, t, tf};
 use crate::slot::{Size, Slot, Width};
 use anyhow::{Result, bail};
@@ -41,13 +41,12 @@ impl Widget for Agenda {
         ]
     }
 
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        problem(time_zone(s)).or_else(|| problem(urls(s)))
+    }
+
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
-        let tz: Tz = get_str(s, "timezone").trim().parse().map_err(|_| {
-            anyhow::anyhow!("unknown time zone {:?}, use a name like Europe/Madrid", get_str(s, "timezone"))
-        })?;
-        let setting = get_str(s, "urls");
-        let env = std::env::var(URLS_ENV).unwrap_or_default();
-        let urls = parse_urls(if setting.trim().is_empty() { &env } else { setting })?;
+        let (tz, urls) = (time_zone(s)?, urls(s)?);
         let days: u32 = get_str(s, "days").parse().unwrap_or(1);
         let today = Utc::now().with_timezone(&tz).date_naive();
 
@@ -69,6 +68,18 @@ impl Widget for Agenda {
         let all_day = s.get("all_day").and_then(|v| v.as_bool()).unwrap_or(true);
         Ok(render(&agenda(&events, today, days, tz, all_day), tz, &failures, ctx.room.columns(2), ctx.lang))
     }
+}
+
+fn time_zone(s: &toml::Table) -> Result<Tz> {
+    get_str(s, "timezone").trim().parse().map_err(|_| {
+        anyhow::anyhow!("unknown time zone {:?}, use a name like Europe/Madrid", get_str(s, "timezone"))
+    })
+}
+
+fn urls(s: &toml::Table) -> Result<Vec<String>> {
+    let setting = get_str(s, "urls");
+    let env = std::env::var(URLS_ENV).unwrap_or_default();
+    parse_urls(if setting.trim().is_empty() { &env } else { setting })
 }
 
 fn parse_urls(raw: &str) -> Result<Vec<String>> {

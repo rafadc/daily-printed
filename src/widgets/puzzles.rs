@@ -41,6 +41,11 @@ impl Widget for Puzzles {
         ]
     }
 
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        (!flag(s, "sudoku") && !flag(s, "wordsearch"))
+            .then(|| "No puzzle selected: enable the sudoku, the word search or both".into())
+    }
+
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
         build(s, chrono::Local::now().date_naive(), &ctx.room, ctx.lang)
     }

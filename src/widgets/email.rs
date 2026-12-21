@@ -4,7 +4,7 @@
 //! widget never marks anything as read or changes any flag.
 
 use super::hackernews::truncate;
-use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_int, get_str, problem, text};
 use crate::i18n::{self, t, tf};
 use crate::llm::Llm;
 use crate::slot::{Size, Slot, Width};
@@ -51,15 +51,18 @@ impl Widget for Email {
         ]
     }
 
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        if get_str(s, "host").trim().is_empty() {
+            return Some("Set the IMAP server".into());
+        }
+        problem(port(s)).or_else(|| problem(Query::from_settings(s, Utc::now())))
+    }
+
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
         let q = Query::from_settings(s, Utc::now())?;
         let host = get_str(s, "host").trim();
-        let port =
-            u16::try_from(get_int(s, "port")).ok().filter(|&p| p > 0).context("port must be 1-65535")?;
+        let port = port(s)?;
         let tls = s.get("tls").and_then(|v| v.as_bool()).unwrap_or(true);
-        if host.is_empty() {
-            bail!("set the IMAP server");
-        }
         let mails = tokio::time::timeout(SESSION_TIMEOUT, connect_and_fetch(host, port, tls, &q))
             .await
             .context("the mail server took too long")??;
@@ -80,6 +83,10 @@ struct Query {
     hours: i64,
     max: usize,
     now: DateTime<Utc>,
+}
+
+fn port(s: &toml::Table) -> Result<u16> {
+    u16::try_from(get_int(s, "port")).ok().filter(|&p| p > 0).context("port must be 1-65535")
 }
 
 impl Query {

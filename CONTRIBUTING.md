@@ -104,6 +104,12 @@ Guidelines:
   against `fields()` (e.g. a `Select` only accepts its options) before `fetch` runs
   and when the settings form is saved. Inside a list (like stories), skip or degrade
   single items rather than failing the whole section.
+- The printed issue is for reading, never for configuring: no "add a token" or "set
+  a URL" on paper. Return what the settings still lack from `setup()`; the make-up
+  shows it on the section's block, and the issue only prints "not set up" without
+  calling `fetch`. A section that can print part of its content without some setting
+  (like GitHub releases without a token) prints that part, and says what is missing
+  in the field's label.
 - Mark a setting the section can't print without, and that has no default or
   environment fallback, with `.required()` (e.g. a stop name). A new section is
   still added with it empty; the make-up flags it on the block until it's filled in.

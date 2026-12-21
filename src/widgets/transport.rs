@@ -1,4 +1,4 @@
-use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_int, get_str, problem, text};
 use crate::i18n::{self, t, tf};
 use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
@@ -36,11 +36,15 @@ impl Widget for Transport {
         ]
     }
 
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        if parse_stops(get_str(s, "stops")).is_empty() {
+            return Some("Set at least one stop name".into());
+        }
+        problem(parse_window(get_str(s, "window")))
+    }
+
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
         let stops = parse_stops(get_str(s, "stops"));
-        if stops.is_empty() {
-            bail!("set at least one stop name");
-        }
         let (from, to) = parse_window(get_str(s, "window"))?;
         let today = Local::now().date_naive();
         let start =

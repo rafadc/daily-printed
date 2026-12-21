@@ -66,9 +66,10 @@ newspaper-style PDF and sends it to your CUPS printer.
     tick on paper, with due times, priorities and project names. Needs a Todoist API
     token (settings field or `DAILY_PRINTED_TODOIST_TOKEN`).
   - *GitHub*: pull requests awaiting your review, your open pull requests with CI
-    status, issues assigned to you, and new releases of repositories you watch. Needs a
+    status, issues assigned to you, and new releases of repositories you watch (each
+    watched repository is listed, with its latest release when nothing is new). Needs a
     GitHub token (settings field or `DAILY_PRINTED_GITHUB_TOKEN`) except for releases
-    of public repositories.
+    of public repositories; without one, only those print.
   - *Home Assistant*: a snapshot of chosen entities (label, state and unit) and the
     battery sensors running low, from your Home Assistant REST API. Needs a long-lived
     access token (settings field or `DAILY_PRINTED_HA_TOKEN`).
