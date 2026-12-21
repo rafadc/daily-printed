@@ -115,6 +115,7 @@ const ES: &[(&str, &str)] = &[
     ("timed out", "se agotó el tiempo de espera"),
     // Default section titles
     ("Agenda", "Agenda"),
+    ("Daily prompt", "Ejercicio del día"),
     ("From the editor", "Del editor"),
     ("Mail", "Correo"),
     ("Home", "Casa"),

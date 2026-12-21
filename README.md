@@ -81,6 +81,11 @@ newspaper-style PDF and sends it to your CUPS printer.
     (line, destination, time; cancellations struck through), optionally only some
     lines, from the open [Transitous](https://transitous.org) API (no API key).
     Stops are found by name; times are shown in the server's time zone (`TZ`).
+  - *Daily prompt*: a writing exercise to do by hand on the paper ("Write 5 business
+    ideas"), followed by numbered ruled lines, one per item, spaced to fill the slot (fewer
+    lines when they don't fit). Your own prompts, one per line (`Write 5 ideas` or
+    `5 | Write ideas`), or a built-in list in the publication language; rotated daily, random
+    or always the first. With an agent it can invent a fresh prompt in the spirit of the list.
 - **One language per publication** (English or Spanish, set under *Newspaper*):
   dates, headings and labels, the text the agent writes, Wikipedia, place and stop
   names, and the word search words. The settings page itself stays in English. See
