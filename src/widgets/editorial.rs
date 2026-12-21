@@ -194,7 +194,7 @@ mod tests {
     }
 
     fn ctx<'a>(http: &'a reqwest::Client, llm: Option<&'a dyn Llm>, lang: &'a str) -> Ctx<'a> {
-        Ctx { http, llm, lang, room: crate::slot::Room::new(Slot::PAGE, 1) }
+        Ctx { http, llm, lang, room: crate::slot::Room::new(Slot::PAGE, 1), dir: None }
     }
 
     #[tokio::test]

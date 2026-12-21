@@ -20,6 +20,7 @@ pub mod rss;
 pub mod sports;
 pub mod tasks;
 pub mod transport;
+pub mod trivia;
 pub mod weather;
 
 /// Every widget, in the order the settings page offers them. Register new widgets here.
@@ -41,6 +42,7 @@ pub fn registry() -> Vec<Box<dyn Widget>> {
         Box::new(sports::Sports),
         Box::new(transport::Transport),
         Box::new(prompt::Prompt),
+        Box::new(trivia::Trivia),
     ]
 }
 
@@ -74,6 +76,9 @@ pub struct Ctx<'a> {
     pub lang: &'a str,
     /// The space this section has on its page, to decide how much to fetch and print.
     pub room: Room,
+    /// The publication's directory in the data dir, where a widget may keep a small file of its
+    /// own (e.g. `trivia.json`). `None` when there is none, as in tests.
+    pub dir: Option<&'a std::path::Path>,
 }
 
 pub struct Output {
@@ -294,8 +299,8 @@ mod tests {
         }
     }
 
-    /// Every widget fed far more than fits, on a four-page issue with full and half-width slots
-    /// of every size: exactly four sheets, and nothing falls back to an error note.
+    /// Every widget fed far more than fits, on a five-page issue with full and half-width slots
+    /// of every size: exactly five sheets, and nothing falls back to an error note.
     #[test]
     fn oversized_widgets_print_exactly_the_configured_pages() {
         use crate::render::{Issue, RenderedSection};
@@ -328,6 +333,11 @@ mod tests {
                 (sports::oversized, Quarter, H),
                 (podcasts::oversized, Quarter, H),
             ],
+            vec![
+                (trivia::oversized, Third, H),
+                (trivia::oversized, Quarter, H),
+                (trivia::oversized, Half, F),
+            ],
         ];
         let pages: Vec<Vec<RenderedSection>> = pages
             .iter()
@@ -351,7 +361,7 @@ mod tests {
             );
         }
         let ed = Issue { title: "Big".into(), date: "today".into(), lang: "en".into(), color: true, pages };
-        assert_eq!(crate::render::page_count(&ed).unwrap(), 4);
+        assert_eq!(crate::render::page_count(&ed).unwrap(), 5);
     }
 
     /// Writes the sample issue shown in `docs/` (made-up and recorded data) to `$DOCS_SAMPLE_PDF`:

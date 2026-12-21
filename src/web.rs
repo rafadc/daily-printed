@@ -200,11 +200,11 @@ async fn makeup(
 }
 
 async fn preview(State(st): St, Path(slug): Path<String>) -> Response {
-    let cfg = match open(&st, &slug) {
-        Ok((_, c)) => c,
+    let (dir, cfg) = match open(&st, &slug) {
+        Ok(o) => o,
         Err(r) => return r,
     };
-    match issue::build(&cfg).await {
+    match issue::build(&cfg, Some(&dir)).await {
         Ok(pdf) => (
             [
                 (header::CONTENT_TYPE, "application/pdf"),
@@ -335,7 +335,7 @@ async fn save(State(st): St, Path(slug): Path<String>, Form(f): Form<Vec<(String
     match f.get("then").map(String::as_str) {
         Some("preview") => Redirect::to(&format!("/p/{slug}/preview.pdf")).into_response(),
         Some("print") => {
-            let msg = match issue::build(&cfg).await {
+            let msg = match issue::build(&cfg, Some(&dir)).await {
                 Ok(pdf) => issue::print(&cfg.printer, &pdf, &dir, st.dry_run).await,
                 Err(e) => Err(e),
             };
