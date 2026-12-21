@@ -22,7 +22,7 @@ newspaper-style PDF and sends it to your CUPS printer.
   page. Click a block to edit it, size it (a quarter, a third, half or the whole page, full
   width or one of two columns) or move it to another page; over-full pages are flagged. Also the number of pages, printer, duplex, color or black & white, daily print
   time and the agent. Server-rendered plain forms that work without JavaScript
-  (scripts only add drag-and-drop), with its fonts bundled in the binary.
+  (scripts only add drag-and-drop, which saves the move like "Move to page"), with its fonts bundled in the binary.
 - **Widgets** you place on pages. Built in:
   - *Hacker News*: top stories with points, comments, domain and a short summary of
     the linked page (LLM summary when configured, otherwise the page's description

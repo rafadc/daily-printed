@@ -165,7 +165,14 @@ impl Publication {
     /// Twelfths of each page its sections use (see [`slot::plan`]); more than [`slot::PAGE`] is
     /// an over-full page.
     pub fn page_use(&self) -> Vec<u32> {
-        self.layout().iter().map(|p| slot::plan(&p.iter().map(|s| s.slot()).collect::<Vec<_>>()).1).collect()
+        self.plan().into_iter().map(|(_, used)| used).collect()
+    }
+
+    /// Each page of [`Publication::layout`] placed by [`slot::plan`]: where its sections go and
+    /// the twelfths they use. The make-up drawing, its fill text and the over-full checks all
+    /// come from this, so they can't disagree.
+    pub fn plan(&self) -> Vec<(Vec<slot::Place>, u32)> {
+        self.layout().iter().map(|p| slot::plan(&p.iter().map(|s| s.slot()).collect::<Vec<_>>())).collect()
     }
 
     /// 1-based pages whose sections don't fit, as a message for the user; `None` when all fit.
