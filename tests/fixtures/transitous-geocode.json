@@ -1,4 +1,13 @@
 [
-  { "type": "STOP", "name": "Example Square", "id": "xx-feed_example:1000", "lat": 50.0, "lon": 8.0, "tz": "Europe/Berlin", "modes": ["BUS", "SUBURBAN", "TRAM"] },
-  { "type": "STOP", "name": "Example Square North", "id": "xx-feed_example:1001", "lat": 50.01, "lon": 8.0 }
+  { "type": "STOP", "name": "Example Square", "id": "xx-feed_example:1000", "lat": 50.0, "lon": 8.0, "tz": "Europe/Berlin", "modes": ["BUS", "SUBURBAN", "TRAM"],
+    "areas": [
+      { "name": "Exampleland", "adminLevel": 2.0, "matched": false, "unique": false, "default": false },
+      { "name": "North Province", "adminLevel": 4.0, "matched": false, "unique": false, "default": false },
+      { "name": "Springfield", "adminLevel": 8.0, "matched": false, "unique": true, "default": true }
+    ] },
+  { "type": "STOP", "name": "Example Square North", "id": "xx-feed_example:1001", "lat": 50.01, "lon": 8.0 },
+  { "type": "STOP", "name": "[SPRINGFIELD] Main St; East | 3", "id": "yy-Springfield-City-Bus_16522", "lat": 43.5, "lon": -5.66,
+    "areas": [
+      { "name": "Capital Region", "adminLevel": 4.0, "default": true }
+    ] }
 ]

@@ -1,5 +1,5 @@
 //! Web UI: the list of publications and each one's make-up page. Server-rendered HTML and plain
-//! forms; JavaScript only adds drag-and-drop.
+//! forms; JavaScript only adds drag-and-drop and the public transport stop search.
 
 use crate::config::{self, Publication, Section};
 use crate::issue;
@@ -52,6 +52,7 @@ fn app(state: Arc<AppState>, password: Option<String>) -> Router {
         .route("/p/{slug}/duplicate", post(duplicate))
         .route("/p/{slug}/delete", get(confirm_delete).post(delete))
         .route("/fonts/{file}", get(font))
+        .route("/api/transport/stops", get(stop_search))
         .with_state(state);
     match password {
         Some(pw) => router.layer(middleware::from_fn_with_state(Arc::new(pw), require_password)),
@@ -945,9 +946,18 @@ fn block_text(sec: &Section) -> (String, String) {
     let mut sub: Vec<String> = fields
         .iter()
         .filter(|f| {
-            f.key != "title" && matches!(f.kind, FieldKind::Text | FieldKind::Number | FieldKind::Select(_))
+            f.key != "title"
+                && matches!(
+                    f.kind,
+                    FieldKind::Text | FieldKind::Number | FieldKind::Select(_) | FieldKind::Stops
+                )
         })
         .filter_map(|f| match settings.get(f.key)? {
+            toml::Value::String(s) if matches!(f.kind, FieldKind::Stops) => {
+                let names: Vec<&str> =
+                    widgets::transport::parse_stops(s).into_iter().map(|(name, _)| name).collect();
+                Some(names.join(", ")).filter(|n| !n.is_empty())
+            }
             toml::Value::String(s) if s.trim().is_empty() => None,
             toml::Value::String(s) => Some(s.trim().to_string()),
             v => Some(format!("{}: {v}", f.label)),
@@ -1008,6 +1018,13 @@ fn section_fields(
                     .map(|o| format!("<option{}>{}</option>", selected(*o == vs), esc(o)))
                     .collect::<String>()
             ),
+            // Without JavaScript this is a plain text input; `SCRIPT` turns it into a stop search.
+            FieldKind::Stops => write!(
+                h,
+                "<div class=\"f picker\"><label>{label} <input name={n} value=\"{}\" \
+                 placeholder=\"Stop name | stop id; another stop\"></label>{error}</div>",
+                esc(&vs)
+            ),
             FieldKind::Secret => {
                 let stored = !widgets::get_str(&settings, field.key).is_empty();
                 h.push_str(&secret_input(&label, &n, stored, "", &error));
@@ -1029,11 +1046,40 @@ qa('.sheet').forEach(s=>{s.addEventListener('dragover',e=>{if(e.dataTransfer.typ
   const all=[...qa('.blk')].filter(x=>x!==b);all.splice(before?all.indexOf(before):all.length,0,b);all.forEach((x,n)=>{q(`[name=s${x.dataset.s}_order]`).value=n+1});
   q(`[name=s${b.dataset.s}_page][value="${s.dataset.page}"]`).checked=true;
   q('#main').requestSubmit(q('button[form=main][value=save]'))})});
+// Stop picker: the stops input (`Name | id; …`, see transport::parse_stops) becomes a list of
+// chosen stops plus a search on /api/transport/stops that adds the exact stop picked.
+const mk=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+qa('.picker').forEach(p=>{const raw=q('input',p),list=mk('ul','chosen'),find=mk('input'),hits=mk('ul','hits');let n=0,t;
+ raw.type='hidden';find.type='search';find.placeholder='Search a stop by name';find.setAttribute('aria-label','Search a stop by name');p.append(list,find,hits);
+ const ents=()=>raw.value.split(';').map(s=>s.trim()).filter(Boolean).map(e=>{const i=e.lastIndexOf('|'),id=i<0?'':e.slice(i+1).trim();return id?[e.slice(0,i).trim(),id]:[e.replace(/\|$/,'').trim(),'']});
+ const save=v=>{raw.value=v.map(([a,b])=>b?a+' | '+b:a).join('; ');draw()};
+ const draw=()=>list.replaceChildren(...ents().map(([name,id],k,all)=>{const li=mk('li'),x=mk('button','x','×');x.type='button';x.title=x.ariaLabel='Remove '+name;
+  x.onclick=()=>{all.splice(k,1);save(all)};li.append(mk('b',null,name),x,id?mk('small','id',id):mk('small','hint','Found by name when printing. Search it to pick the exact stop.'));return li}));
+ const go=async()=>{const s=find.value.trim(),me=++n,lang=(q('[name=language]')||{}).value||'en';if(s.length<2){hits.replaceChildren();return}
+  try{const r=await fetch('/api/transport/stops?q='+encodeURIComponent(s)+'&lang='+encodeURIComponent(lang));if(!r.ok)throw await r.text();const cs=await r.json();if(me!==n)return;
+   hits.replaceChildren(...(cs.length?cs.map(c=>{const li=mk('li'),b=mk('button');b.type='button';b.append(mk('b',null,c.name),mk('small',null,c.place),mk('span','mono',c.feed));
+    b.onclick=()=>{const all=ents();if(!all.some(e=>e[1]===c.id))all.push([c.name,c.id]);find.value='';hits.replaceChildren();save(all)};li.append(b);return li}):[mk('li','hint','No stops found.')]))}
+  catch(e){if(me===n)hits.replaceChildren(mk('li','err',String(e)))}};
+ find.oninput=()=>{clearTimeout(t);t=setTimeout(go,350)};find.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();clearTimeout(t);go()}};draw()});
 </script>"#;
 
 static NEWSREADER: &[u8] = include_bytes!("../assets/fonts/newsreader.woff2");
 static NEWSREADER_ITALIC: &[u8] = include_bytes!("../assets/fonts/newsreader-italic.woff2");
 static PLEX_MONO: &[u8] = include_bytes!("../assets/fonts/ibm-plex-mono.woff2");
+
+/// Stops matching `q` as JSON, for the stop picker (`FieldKind::Stops`). `lang` is the
+/// publication language, for stop names where Transitous has them.
+async fn stop_search(Query(q): Query<HashMap<String, String>>) -> Response {
+    let text = q.get("q").map_or("", |s| s.trim());
+    if text.chars().count() < 2 {
+        return axum::Json(Vec::<widgets::transport::StopChoice>::new()).into_response();
+    }
+    let lang = q.get("lang").map_or("en", String::as_str);
+    match widgets::transport::search(&reqwest::Client::new(), text, lang).await {
+        Ok(choices) => axum::Json(choices).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, format!("Stop search failed: {e:#}")).into_response(),
+    }
+}
 
 /// The page's fonts, bundled in the binary (SIL OFL, see `assets/fonts`).
 async fn font(Path(file): Path<String>) -> Response {
@@ -1116,6 +1162,19 @@ aside:has(.ed:target) .ed:not(:target),aside:has(.open) .intro{display:none}
 .f input[type=checkbox]{width:18px;height:18px;accent-color:var(--ink)}
 .f input[type=number]{max-width:9rem}
 .err{color:var(--red)}
+.picker ul{list-style:none}
+.chosen li{display:grid;grid-template-columns:1fr auto;column-gap:8px;padding:7px 0;border-bottom:1px solid var(--blue2)}
+.chosen .x{grid-row:1/3;grid-column:2;background:none;border:0;font-size:22px;line-height:1;cursor:pointer;color:var(--red)}
+.picker .id{font-family:var(--mono);font-size:11px;color:var(--grey);overflow-wrap:anywhere}
+.picker .hint{font-style:italic;color:var(--red);font-size:14px}
+.f.picker input[type=search]{margin-top:10px}
+.hits{border:1px solid var(--ink);border-top:0}.hits:empty{display:none}
+.hits li+li{border-top:1px solid var(--blue2)}
+.hits li.hint,.hits li.err{padding:8px 10px}
+.hits button{display:block;width:100%;text-align:left;background:#fff;border:0;padding:8px 10px;font:inherit;cursor:pointer}
+.hits button:hover,.hits button:focus-visible{background:#eef5fb;outline:none}
+.hits small{display:block;font-style:italic;color:var(--grey);font-size:14px}
+.hits .mono{display:block;margin-top:2px;overflow-wrap:anywhere}
 .pos{border:0;display:flex;gap:6px;align-items:center;margin-bottom:18px;flex-wrap:wrap}
 .pos legend{float:left;font-family:var(--mono);font-size:12px;padding:6px 10px 6px 0}
 .pos input{position:absolute;opacity:0}
@@ -1516,11 +1575,15 @@ mod tests {
     }
 
     async fn status(password: Option<&str>, auth: Option<&str>) -> StatusCode {
+        status_of("/", password, auth).await
+    }
+
+    async fn status_of(path: &str, password: Option<&str>, auth: Option<&str>) -> StatusCode {
         use tower::ServiceExt;
         let dir = tempfile::tempdir().unwrap();
         config::create(dir.path(), &Publication::default()).unwrap();
         let st = Arc::new(AppState { data_dir: dir.path().into(), dry_run: true, lock: Default::default() });
-        let mut req = axum::http::Request::get("/");
+        let mut req = axum::http::Request::get(path);
         if let Some(a) = auth {
             req = req.header(header::AUTHORIZATION, a);
         }
@@ -1544,6 +1607,10 @@ mod tests {
         assert_eq!(status(Some("s3cret"), Some("Basic !!!")).await, StatusCode::UNAUTHORIZED);
         assert_eq!(status(Some("s3cret"), Some(right)).await, StatusCode::OK);
         assert_eq!(status(Some("s3cret"), Some(other_user)).await, StatusCode::OK);
+        // A one-letter search answers without calling Transitous.
+        let search = "/api/transport/stops?q=x";
+        assert_eq!(status_of(search, Some("s3cret"), None).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(status_of(search, Some("s3cret"), Some(right)).await, StatusCode::OK);
     }
 
     #[test]
@@ -1593,6 +1660,28 @@ mod tests {
         cfg.printer.duplex = false;
         let one_side = settings_html("x", &cfg, Ok(vec![]), Notice::default(), false);
         assert!(!one_side.contains("back of 1") && !one_side.contains("<span>front</span>"));
+    }
+
+    #[test]
+    fn transport_stops_get_the_picker_and_the_block_shows_their_names() {
+        let mut sec = Section::new("transport", 1);
+        sec.settings.insert("stops".into(), "Main St | yy-Bus_16522; Example Square".into());
+        let cfg = Publication { sections: vec![sec], ..Default::default() };
+        let html = settings_html("x", &cfg, Ok(vec![]), Notice::default(), false);
+        assert!(
+            html.contains("<div class=\"f picker\"><label>Stops <input name=s0_f_stops value=\"Main St | yy-Bus_16522; Example Square\""),
+            "{html}"
+        );
+        assert!(html.contains("Public transport, Main St, Example Square, 07:00-09:00"), "{html}");
+        // Saving keeps the posted ids as they are.
+        let mut f = posted(&cfg);
+        f.push(("s0_f_stops".into(), " Main St | yy-Bus_16522; Example Square ".into()));
+        let (saved, errors, _) = from_form(&f.into_iter().collect(), &cfg);
+        assert!(errors.is_empty());
+        assert_eq!(
+            widgets::get_str(&saved.sections[0].settings, "stops"),
+            "Main St | yy-Bus_16522; Example Square"
+        );
     }
 
     /// Ids are unique, and every `form=` attribute names a `<form>`: a browser binds a control to
