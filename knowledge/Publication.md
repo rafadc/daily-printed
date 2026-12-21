@@ -10,12 +10,14 @@ timestamp: 2026-12-21
 
 # Publication
 
-A publication is one configured newspaper: its title, language, number of pages, the sections that fill those pages (each one a widget placed in a [[Slot]] on a page), the printer it goes to and the schedule it prints on. Each publication generates [[Issue]]s, one per date it is built. An instance of Daily Printed can hold several publications, each printing on its own schedule and printer.
+A publication is one configured newspaper: its title, language, number of pages, the [[Section]]s that fill those pages (each one a [[Widget]] placed in a [[Slot]] on a page), the printer it goes to and the schedule it prints on. Each publication generates [[Issue]]s, one per date it is built. An instance of Daily Printed can hold several publications, each printing on its own schedule and printer.
 
 ## Related
 
 - [[Issue]]
+- [[Section]]
 - [[Slot]]
+- [[Widget]]
 
 ## In code
 
