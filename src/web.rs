@@ -218,6 +218,8 @@ async fn preview(State(st): St, Path(slug): Path<String>) -> Response {
     }
 }
 
+/// Adding always ends on the make-up with a message: added (with its editor open, so empty
+/// required settings show their error on the block) or why not.
 async fn add_section(
     State(st): St,
     Path(slug): Path<String>,
@@ -228,26 +230,41 @@ async fn add_section(
         Ok(x) => x,
         Err(r) => return r,
     };
-    let Some(w) = f.get("widget").and_then(|id| widgets::find(id)) else { return err("unknown widget") };
-    let page = f.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
-    let settings = w.fields().into_iter().map(|fl| (fl.key.to_string(), fl.default)).collect();
-    let Some(fits) = fitting_slot(&cfg, page, w.slot()) else {
-        return Redirect::to(&format!(
-            "/p/{slug}?err={}",
-            urlencode(&format!("Page {page} is full: make a section smaller or move it first."))
-        ))
-        .into_response();
+    let fail = |m: String| Redirect::to(&format!("/p/{slug}?err={}", urlencode(&m))).into_response();
+    let id = f.get("widget").map(String::as_str).unwrap_or_default();
+    let Some(w) = widgets::find(id) else { return fail(format!("Not added: unknown widget {id:?}.")) };
+    let page = f.get("page").and_then(|p| p.parse().ok()).unwrap_or(1).clamp(1, cfg.pages.max(1));
+    let want = w.slot();
+    let Some(fits) = fitting_slot(&cfg, page, want) else {
+        let free = slot::PAGE.saturating_sub(cfg.page_use()[page as usize - 1]);
+        return fail(format!(
+            "Not enough free space on page {page}: {} needs {} and the page has {} free. \
+             Make a section smaller, move one to another page or add a page.",
+            w.name(),
+            crate::config::twelfths(Size::Quarter.twelfths()),
+            crate::config::twelfths(free)
+        ));
     };
+    let settings = w.fields().into_iter().map(|fl| (fl.key.to_string(), fl.default)).collect();
     cfg.sections.push(Section {
         settings,
         size: Some(fits.size),
         width: Some(fits.width),
         ..Section::new(w.id(), page)
     });
-    match cfg.save(&dir) {
-        Ok(()) => Redirect::to(&format!("/p/{slug}?msg=Added+{}", w.id())).into_response(),
-        Err(e) => err(format!("{e:#}")),
+    if let Err(e) = cfg.save(&dir) {
+        return fail(format!("Not added: {e:#}"));
     }
+    let mut msg = format!("Added {} to page {page}", w.name());
+    if fits != want {
+        let _ = write!(
+            msg,
+            " as {} ({} did not fit)",
+            size_label(fits).to_lowercase(),
+            size_label(want).to_lowercase()
+        );
+    }
+    Redirect::to(&format!("/p/{slug}?msg={}#s{}", urlencode(&msg), cfg.sections.len() - 1)).into_response()
 }
 
 /// The widget's own slot if it fits on `page`, else the largest one that does (its own width first),
@@ -553,7 +570,12 @@ fn settings_html(
             Some(_) if notice.fields.keys().any(|k| k.starts_with(&prefix)) => {
                 Some("Not saved: see the fields".into())
             }
-            Some(w) => widgets::check(&w.fields(), &sec.settings).err(),
+            Some(w) => {
+                let fields = w.fields();
+                widgets::check(&fields, &sec.settings)
+                    .err()
+                    .or_else(|| widgets::missing(&fields, &sec.settings))
+            }
         };
         if let Some(e) = e {
             blocks_err.insert(i, e);
@@ -744,9 +766,9 @@ fn settings_html(
         );
         let _ = write!(
             h,
-            "<label class=f>Widget <select name=widget form=add{p}>{widget_options}</select></label>\
-             <input type=hidden name=page value={p} form=add{p}>\
-             <button class=\"btn k\" form=add{p}>Add to page {p}</button>\
+            "<label class=f>Widget <select name=widget form=addform{p}>{widget_options}</select></label>\
+             <input type=hidden name=page value={p} form=addform{p}>\
+             <button class=\"btn k\" form=addform{p}>Add to page {p}</button>\
              <p class=where>Adding a section reloads the page: save other changes first.</p></div>"
         );
     }
@@ -849,7 +871,7 @@ fn settings_html(
     );
     h.push_str("</aside></main></form>");
     for p in 1..=pages {
-        let _ = write!(h, "<form id=add{p} method=post action=/p/{slug}/sections/add></form>");
+        let _ = write!(h, "<form id=addform{p} method=post action=/p/{slug}/sections/add></form>");
     }
     // Outline the block whose editor is open.
     let sel = (0..cfg.sections.len())
@@ -1364,10 +1386,11 @@ mod tests {
         assert!(html.contains("<a class=\"blk err\" href=#s2 data-s=2 style=\"grid-row:8/span 3;grid-column:1/3\">nope<small>Quarter · unknown widget"), "{html}");
         // Each page's "+ add here" opens an add form for that page.
         assert!(html.contains("href=#add2>+ add here"));
-        assert!(html.contains("<form id=add2 method=post action=/p/x/sections/add>"));
+        assert!(html.contains("<form id=addform2 method=post action=/p/x/sections/add>"));
         assert!(html.contains("<form id=main method=post action=/p/x/settings>"));
         assert!(html.contains("<a class=back href=/"));
-        assert!(html.contains("<input type=hidden name=page value=2 form=add2>"));
+        assert!(html.contains("<input type=hidden name=page value=2 form=addform2>"));
+        assert_form_owners(&html);
         // Global settings and the preview stay reachable.
         for id in ["paper", "printer", "schedule", "agent"] {
             assert!(html.contains(&format!("href=#{id}>change</a>")), "{id}");
@@ -1378,6 +1401,88 @@ mod tests {
         cfg.printer.duplex = false;
         let one_side = settings_html("x", &cfg, Ok(vec![]), Notice::default(), false);
         assert!(!one_side.contains("back of 1") && !one_side.contains("<span>front</span>"));
+    }
+
+    /// Ids are unique, and every `form=` attribute names a `<form>`: a browser binds a control to
+    /// the first element with that id, so a clash with any other element makes its button inert.
+    fn assert_form_owners(html: &str) {
+        let attr = |key: &str| -> Vec<String> {
+            html.split(key).skip(1).map(|r| r.split([' ', '>', '"']).next().unwrap().to_string()).collect()
+        };
+        let ids = attr(" id=");
+        let mut seen = std::collections::HashSet::new();
+        for id in &ids {
+            assert!(seen.insert(id), "duplicate id={id}");
+        }
+        for f in attr(" form=") {
+            assert!(html.contains(&format!("<form id={f} ")), "form={f} names no form");
+        }
+    }
+
+    /// Adding any widget, to an empty page or a nearly full one, either adds it (and opens its
+    /// editor) or comes back with a message saying why not. Never nothing.
+    #[tokio::test]
+    async fn adding_every_widget_adds_it_or_says_why_not() {
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let st = Arc::new(AppState { data_dir: dir.path().into(), dry_run: true, lock: Default::default() });
+        let pdir = config::dir(dir.path(), "x").unwrap();
+        let post = |widget: &str, page: u32| {
+            let req = axum::http::Request::post("/p/x/sections/add")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(format!("widget={widget}&page={page}")))
+                .unwrap();
+            app(st.clone(), None).oneshot(req)
+        };
+        // Page 1 empty; page 2 has a quarter left, across the full width.
+        let nearly_full = vec![
+            Section { size: Some(Size::Half), width: Some(Width::Full), ..Section::new("rss", 2) },
+            Section { size: Some(Size::Quarter), width: Some(Width::Full), ..Section::new("weather", 2) },
+        ];
+        let with = |sections: Vec<Section>| Publication { pages: 2, sections, ..Default::default() };
+        for w in widgets::registry() {
+            for (page, before) in [(1, vec![]), (2, nearly_full.clone())] {
+                with(before.clone()).save(&pdir).unwrap();
+                let res = post(w.id(), page).await.unwrap();
+                let to = res.headers()[header::LOCATION].to_str().unwrap().to_string();
+                let after = Publication::load(&pdir).unwrap();
+                assert_eq!(after.sections.len(), before.len() + 1, "{} on page {page}: {to}", w.id());
+                let new = after.sections.last().unwrap();
+                assert_eq!((new.widget.as_str(), new.page), (w.id(), page));
+                assert!(after.overfull().is_none(), "{} on page {page}", w.id());
+                assert!(to.contains("?msg=Added") && to.ends_with(&format!("#s{}", before.len())), "{to}");
+                let html = settings_html("x", &after, Ok(vec![]), Notice::default(), false);
+                assert!(html.contains(&format!("href=#s{0} data-s={0} ", before.len())), "{}", w.id());
+                assert_form_owners(&html);
+                if w.fields().iter().any(|f| f.required) {
+                    let blk = format!("<a class=\"blk err\" href=#s{0} data-s={0} ", before.len());
+                    assert!(html.contains(&blk) && html.contains("Fill in: "), "{}: {html}", w.id());
+                }
+            }
+            // A full page says so, by name and size, and adds nothing.
+            let mut full = nearly_full.clone();
+            full.push(Section {
+                size: Some(Size::Quarter),
+                width: Some(Width::Full),
+                ..Section::new("markets", 2)
+            });
+            with(full).save(&pdir).unwrap();
+            let res = post(w.id(), 2).await.unwrap();
+            let to = res.headers()[header::LOCATION].to_str().unwrap().to_string();
+            let want = format!(
+                "?err={}",
+                urlencode(&format!("Not enough free space on page 2: {} needs a quarter", w.name()))
+            );
+            assert!(to.contains(&want), "{to}");
+            assert_eq!(Publication::load(&pdir).unwrap().sections.len(), 3);
+        }
+        // A smaller slot than the widget's own is said so; an unknown widget is a message too.
+        with(nearly_full).save(&pdir).unwrap();
+        let to =
+            post("hackernews", 2).await.unwrap().headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(to.contains(&urlencode("Added Hacker News to page 2 as quarter (half did not fit)")), "{to}");
+        let to = post("nope", 1).await.unwrap().headers()[header::LOCATION].to_str().unwrap().to_string();
+        assert!(to.starts_with("/p/x?err=Not%20added"), "{to}");
     }
 
     /// Add, list, open, rename, duplicate and delete publications through the router.

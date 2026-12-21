@@ -39,10 +39,10 @@ impl Widget for Email {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::new("title", "Section title", FieldKind::Text, "Mail"),
-            Field::new("host", "IMAP server", FieldKind::Text, ""),
+            Field::new("host", "IMAP server", FieldKind::Text, "").required(),
             Field::new("port", "Port", FieldKind::Number, 993),
             Field::new("tls", "Use TLS (off only for a server on your own network)", FieldKind::Bool, true),
-            Field::new("username", "Username", FieldKind::Text, ""),
+            Field::new("username", "Username", FieldKind::Text, "").required(),
             Field::new("password", "Password (or DAILY_PRINTED_IMAP_PASSWORD)", FieldKind::Secret, ""),
             Field::new("folder", "Folder", FieldKind::Text, "INBOX"),
             Field::new("filter", "Show", FieldKind::Select(FILTERS), "unread"),

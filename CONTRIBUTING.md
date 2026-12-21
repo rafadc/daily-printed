@@ -104,6 +104,9 @@ Guidelines:
   against `fields()` (e.g. a `Select` only accepts its options) before `fetch` runs
   and when the settings form is saved. Inside a list (like stories), skip or degrade
   single items rather than failing the whole section.
+- Mark a setting the section can't print without, and that has no default or
+  environment fallback, with `.required()` (e.g. a stop name). A new section is
+  still added with it empty; the make-up flags it on the block until it's filled in.
 - Set timeouts on slow calls; the whole section is cut off after 3 minutes.
 - Everything must work without an LLM. Use `ctx.llm` only to improve the output,
   and fall back when it fails.
