@@ -3,6 +3,7 @@
 
 use crate::config::{self, Publication, Section};
 use crate::issue;
+use crate::slot::{self, Size, Slot, Width, geometry};
 use crate::widgets::{self, FieldKind};
 use anyhow::Result;
 use axum::Router;
@@ -230,11 +231,58 @@ async fn add_section(
     let Some(w) = f.get("widget").and_then(|id| widgets::find(id)) else { return err("unknown widget") };
     let page = f.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
     let settings = w.fields().into_iter().map(|fl| (fl.key.to_string(), fl.default)).collect();
-    cfg.sections.push(Section { widget: w.id().into(), page, settings });
+    let Some(fits) = fitting_slot(&cfg, page, w.slot()) else {
+        return Redirect::to(&format!(
+            "/p/{slug}?err={}",
+            urlencode(&format!("Page {page} is full: make a section smaller or move it first."))
+        ))
+        .into_response();
+    };
+    cfg.sections.push(Section {
+        settings,
+        size: Some(fits.size),
+        width: Some(fits.width),
+        ..Section::new(w.id(), page)
+    });
     match cfg.save(&dir) {
         Ok(()) => Redirect::to(&format!("/p/{slug}?msg=Added+{}", w.id())).into_response(),
         Err(e) => err(format!("{e:#}")),
     }
+}
+
+/// The widget's own slot if it fits on `page`, else the largest one that does (its own width first),
+/// `None` when the page has no room left.
+fn fitting_slot(cfg: &Publication, page: u32, want: Slot) -> Option<Slot> {
+    let pages = cfg.pages.max(1);
+    let current: Vec<Slot> = cfg
+        .sections
+        .iter()
+        .filter(|s| s.page.clamp(1, pages) == page.clamp(1, pages))
+        .map(|s| s.slot())
+        .collect();
+    let other = match want.width {
+        Width::Full => Width::Half,
+        Width::Half => Width::Full,
+    };
+    let fits = |slot: Slot| slot::plan(&[current.as_slice(), &[slot]].concat()).1 <= slot::PAGE;
+    std::iter::once(want)
+        .chain(
+            [want.width, other]
+                .into_iter()
+                .flat_map(|w| Size::ALL.into_iter().rev().map(move |s| Slot::new(s, w))),
+        )
+        .find(|&s| fits(s))
+}
+
+/// "Half · one column", as the make-up shows a block's slot.
+fn size_label(slot: Slot) -> String {
+    let w = match slot.width {
+        Width::Full => "",
+        Width::Half => " · one column",
+    };
+    let mut name = slot.size.name().to_string();
+    name[..1].make_ascii_uppercase();
+    format!("{name}{w}")
 }
 
 /// The main form. Its submit buttons carry `then=save|preview|print`.
@@ -268,7 +316,14 @@ async fn save(State(st): St, Path(slug): Path<String>, Form(f): Form<Vec<(String
             };
             back(&format!("/p/{slug}"), msg, "Print")
         }
-        _ => Redirect::to(&format!("/p/{slug}?msg=Saved")).into_response(),
+        _ => match cfg.overfull() {
+            Some(over) => Redirect::to(&format!(
+                "/p/{slug}?err={}",
+                urlencode(&format!("Saved, but {over}: what doesn't fit is left out of the issue."))
+            ))
+            .into_response(),
+            None => Redirect::to(&format!("/p/{slug}?msg=Saved")).into_response(),
+        },
     }
 }
 
@@ -305,6 +360,8 @@ fn from_form(f: &HashMap<String, String>, old: &Publication) -> (Publication, Ha
         }
         let mut sec = old_section.clone();
         sec.page = s(&p("page")).parse().unwrap_or(sec.page);
+        sec.size = Size::parse(&s(&p("size"))).or(sec.size);
+        sec.width = Width::parse(&s(&p("width"))).or(sec.width);
         if let Some(w) = widgets::find(&sec.widget) {
             // Drop keys the widget no longer has (e.g. the old per-section `language`).
             let fields = w.fields();
@@ -466,6 +523,13 @@ fn settings_html(
     if let Some(m) = notice.msg {
         let _ = write!(h, "<p class=\"note msg\">{}</p>", esc(m));
     }
+    if let (None, Some(over)) = (notice.err, cfg.overfull()) {
+        let _ = write!(
+            h,
+            "<p class=\"note errbox\" role=alert>Over-full: {}. What doesn't fit is left out of the issue.</p>",
+            esc(&over)
+        );
+    }
     if dry_run {
         h.push_str("<p class=note>Dry-run mode: printing only shows the <code>lp</code> command.</p>");
     }
@@ -502,28 +566,57 @@ fn settings_html(
             (true, 1) => "front".into(),
             (true, _) => format!("back of {}", n - 1),
         };
+        // Drawn to scale: the head takes its real share of the page, and the page's twelve
+        // twelfths (more when over-full) share the rest.
+        let slots: Vec<Slot> = page.iter().map(|s| s.slot()).collect();
+        let (places, used) = slot::plan(&slots);
+        let rows = used.max(slot::PAGE);
+        let head = if n == 1 { geometry::MASTHEAD } else { geometry::RUNNING_HEAD };
+        let head_fr = head / (geometry::body(n) / f64::from(slot::PAGE));
+        let over = used > slot::PAGE;
         let _ = write!(
             h,
             "<div class=pg id=p{n}><div class=\"lbl mono\"><span>Page {n}</span><span>{side}</span></div>\
-             <div class=sheet data-page={n}>"
+             <div class=\"sheet{}\" data-page={n} style=\"grid-template-rows:{head_fr:.2}fr repeat({rows},1fr)\">",
+            if over { " over" } else { "" }
         );
         if n == 1 {
             let _ = write!(h, "<div class=mast>{}</div>", esc(&cfg.title));
+        } else {
+            let _ = write!(h, "<div class=rhead>{}</div>", esc(&cfg.title));
         }
-        for sec in page {
+        for (sec, p) in page.iter().zip(&places) {
             let i = index_of(cfg, sec);
             let (head, sub) = block_text(sec);
             let (class, sub) = match blocks_err.get(&i) {
                 Some(e) => (" err", esc(e)),
+                None if p.bottom() > slot::PAGE => (" err", "Does not fit: left out of the issue".into()),
                 None => ("", esc(&sub)),
+            };
+            let col = match p.column {
+                None => "1/3".to_string(),
+                Some(c) => format!("{}", c + 1),
             };
             let _ = write!(
                 h,
-                "<a class=\"blk{class}\" href=#s{i} data-s={i}>{}<small>{sub}</small></a>",
-                esc(&head)
+                "<a class=\"blk{class}\" href=#s{i} data-s={i} style=\"grid-row:{}/span {};grid-column:{col}\">{}<small>{} · {sub}</small></a>",
+                p.top + 2,
+                p.slot.size.twelfths(),
+                esc(&head),
+                size_label(p.slot)
             );
         }
-        let _ = write!(h, "<a class=slot href=#add{n}>+ add here</a></div></div>");
+        let free = if over {
+            format!("<span class=err>Over-full by {}</span>", crate::config::twelfths(used - slot::PAGE))
+        } else if used == slot::PAGE {
+            "<span>Full</span>".into()
+        } else {
+            format!("<span>Free: {}</span>", crate::config::twelfths(slot::PAGE - used))
+        };
+        let _ = write!(
+            h,
+            "</div><div class=\"foot mono\">{free}<a class=slot href=#add{n}>+ add here</a></div></div>"
+        );
     }
     h.push_str("</div>");
 
@@ -601,7 +694,26 @@ fn settings_html(
             if let Some(w) = w {
                 section_fields(&mut h, i, &w.fields(), &sec.settings, &notice.fields);
             }
-            let _ = write!(h, "<fieldset class=pos><legend>Move to page</legend>");
+            let current = sec.slot();
+            let _ = write!(h, "<fieldset class=pos><legend>Size</legend>");
+            for size in Size::ALL {
+                let _ = write!(
+                    h,
+                    "<label><input type=radio name=s{i}_size value={0}{1}><span>{0}</span></label>",
+                    size.name(),
+                    checked(size == current.size)
+                );
+            }
+            let _ = write!(h, "</fieldset><fieldset class=pos><legend>Width</legend>");
+            for (width, label) in [(Width::Full, "full page"), (Width::Half, "one column")] {
+                let _ = write!(
+                    h,
+                    "<label><input type=radio name=s{i}_width value={}{}><span>{label}</span></label>",
+                    width.name(),
+                    checked(width == current.width)
+                );
+            }
+            let _ = write!(h, "</fieldset><fieldset class=pos><legend>Move to page</legend>");
             for p in 1..=pages {
                 let _ = write!(
                     h,
@@ -838,15 +950,15 @@ fn section_fields(
 }
 
 /// Optional: drag blocks between and within pages. It only sets the same "Move to page" and
-/// "Position" inputs the editor shows; nothing is saved until Save.
+/// "Position" inputs the editor shows; nothing is saved until Save, which draws them to scale again.
 const SCRIPT: &str = r#"<script>
 const q=(s,r=document)=>r.querySelector(s),qa=(s,r=document)=>r.querySelectorAll(s);
 function renumber(){qa('.blk').forEach((b,n)=>{const o=q(`[name=s${b.dataset.s}_order]`);if(o)o.value=n+1});document.body.classList.add('dirty')}
-function place(b,sheet,before){sheet.insertBefore(b,before&&before!==b?before:q('.slot',sheet));const r=q(`[name=s${b.dataset.s}_page][value="${sheet.dataset.page}"]`);if(r)r.checked=true;renumber()}
+function place(b,sheet,before){b.removeAttribute('style');sheet.insertBefore(b,before&&before!==b?before:null);const r=q(`[name=s${b.dataset.s}_page][value="${sheet.dataset.page}"]`);if(r)r.checked=true;renumber()}
 qa('.blk').forEach(b=>{b.draggable=true;b.addEventListener('dragstart',e=>e.dataTransfer.setData('text/x-block',b.dataset.s))});
 qa('.sheet').forEach(s=>{s.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('text/x-block'))e.preventDefault()});
  s.addEventListener('drop',e=>{const b=q(`.blk[data-s="${e.dataTransfer.getData('text/x-block')}"]`);if(!b)return;e.preventDefault();place(b,s,e.target.closest('.blk'))})});
-qa('.pos input').forEach(r=>r.addEventListener('change',()=>{const i=r.name.slice(1,-5);place(q(`.blk[data-s="${i}"]`),q(`.sheet[data-page="${r.value}"]`))}));
+qa('.pos input[name$=_page]').forEach(r=>r.addEventListener('change',()=>{const i=r.name.slice(1,-5);place(q(`.blk[data-s="${i}"]`),q(`.sheet[data-page="${r.value}"]`))}));
 </script>"#;
 
 static NEWSREADER: &[u8] = include_bytes!("../assets/fonts/newsreader.woff2");
@@ -898,15 +1010,21 @@ main{display:grid;grid-template-columns:1fr 400px;min-height:calc(100vh - 70px)}
 .pages{display:flex;flex-wrap:wrap;gap:26px}
 .pg{width:220px}
 .pg .lbl{display:flex;justify-content:space-between;margin-bottom:6px;min-height:14px}
-.sheet{aspect-ratio:210/297;border:1px solid var(--ink);padding:10px 9px;display:flex;flex-direction:column;gap:7px;
+.sheet{aspect-ratio:210/297;border:1px solid var(--ink);padding:10px 9px;display:grid;grid-template-columns:1fr 1fr;gap:4px 5px;
  background-image:linear-gradient(to right,transparent 33.1%,var(--blue2) 33.1%,var(--blue2) 33.5%,transparent 33.5%,transparent 66.5%,var(--blue2) 66.5%,var(--blue2) 66.9%,transparent 66.9%)}
-.mast{text-align:center;font-weight:700;font-size:17px;border-bottom:3px double var(--ink);padding-bottom:3px;overflow-wrap:anywhere}
-.blk{display:block;min-height:52px;border:1px solid var(--ink);background:#fff;padding:5px 6px;font-size:12.5px;line-height:1.15;font-weight:600;text-decoration:none;overflow-wrap:anywhere}
+.mast,.rhead{grid-column:1/3;grid-row:1;overflow:hidden;font-weight:700;border-bottom:3px double var(--ink)}
+.mast{text-align:center;font-size:17px;padding-bottom:3px;overflow-wrap:anywhere;align-self:end}
+.rhead{font-size:10px;border-bottom-width:1px;border-bottom-style:solid;white-space:nowrap;text-overflow:ellipsis}
+.sheet.over{border:1.5px solid var(--red)}
+.foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;color:var(--grey)}
+.foot .err{color:var(--red)}
+.foot .slot{white-space:nowrap}
+.blk{display:block;min-height:0;overflow:hidden;border:1px solid var(--ink);background:#fff;padding:5px 6px;font-size:12.5px;line-height:1.15;font-weight:600;text-decoration:none;overflow-wrap:anywhere}
 .blk:hover,.blk:focus-visible{outline:2.5px solid var(--blue);outline-offset:2px}
 .blk small{display:block;font-weight:400;font-style:italic;color:var(--grey);font-size:11px;margin-top:2px}
 .blk.err{border:1.5px dashed var(--red)}
 .blk.err small{color:var(--red);font-style:normal}
-.slot{display:block;border:1px dashed var(--blue);color:var(--blue);font-family:var(--mono);font-size:11px;text-align:center;padding:9px 0;text-decoration:none;background:#fff}
+.slot{display:block;border:1px dashed var(--blue);color:var(--blue);font-family:var(--mono);font-size:11px;text-align:center;padding:5px 8px;text-decoration:none;background:#fff}
 .press{margin-top:34px;border-top:1px solid var(--blue)}
 .press .row{display:grid;grid-template-columns:150px 1fr auto;gap:18px;padding:13px 0;border-bottom:1px solid var(--blue2);align-items:baseline}
 .press .row b{font-weight:600}
@@ -970,7 +1088,7 @@ a.btn{text-decoration:none;display:inline-block}
  .pg{width:100%;margin-bottom:22px;scroll-margin-top:56px}
  .sheet{padding:12px}
  .mast{font-size:22px}
- .blk{font-size:15px;padding:8px;min-height:72px}.blk small{font-size:13px}
+ .blk{font-size:15px;padding:8px}.blk small{font-size:13px}
  .press .row{grid-template-columns:90px 1fr auto;gap:10px}
  .plain{padding:16px}
  .pubs thead{display:none}
@@ -1014,9 +1132,9 @@ mod tests {
         let old = Publication {
             pages: 2,
             sections: vec![
-                Section { widget: "hackernews".into(), page: 1, settings: Default::default() },
-                Section { widget: "weather".into(), page: 1, settings: Default::default() },
-                Section { widget: "weather".into(), page: 1, settings: Default::default() },
+                Section::new("hackernews", 1),
+                Section::new("weather", 1),
+                Section::new("weather", 1),
             ],
             ..Default::default()
         };
@@ -1048,6 +1166,65 @@ mod tests {
         assert_eq!(cfg.sections[0].settings["location"].as_str(), Some("Springfield"));
         assert_eq!(cfg.sections[1].settings["count"].as_integer(), Some(5));
         assert_eq!(cfg.sections[1].settings["summaries"].as_bool(), Some(false)); // unchecked box
+        // Not posted (e.g. an old form): the widget default stays.
+        assert_eq!((cfg.sections[0].size, cfg.sections[0].width), (None, None));
+    }
+
+    #[test]
+    fn make_up_draws_slots_to_scale_with_free_space_and_flags_over_full_pages() {
+        let mut cfg = Publication {
+            pages: 2,
+            sections: vec![
+                Section::new("hackernews", 1),
+                Section::new("homeassistant", 1),
+                Section::new("transport", 1),
+            ],
+            ..Default::default()
+        };
+        let html = settings_html("x", &cfg, Ok(vec![]), Notice::default(), false);
+        // Half full width, then two quarter columns side by side; a quarter of page 1 is left.
+        assert!(html.contains("data-s=0 style=\"grid-row:2/span 6;grid-column:1/3\""), "{html}");
+        assert!(html.contains("data-s=1 style=\"grid-row:8/span 3;grid-column:1\""), "{html}");
+        assert!(html.contains("data-s=2 style=\"grid-row:8/span 3;grid-column:2\""), "{html}");
+        assert!(
+            html.contains("<span>Free: a quarter</span>") && html.contains("<span>Free: a whole page</span>")
+        );
+        assert!(html.contains("<input type=radio name=s1_width value=half checked>"));
+        assert!(!html.contains("Over-full"));
+
+        // The editor posts size and width; too much on page 1 is flagged, not hidden.
+        let f: HashMap<String, String> = [
+            ("title", "X"),
+            ("s0_page", "1"),
+            ("s0_size", "full"),
+            ("s1_page", "1"),
+            ("s1_width", "full"),
+            ("s2_page", "1"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let (new, errors) = from_form(&f, &cfg);
+        assert!(errors.is_empty());
+        assert_eq!(new.sections[0].size, Some(Size::Full));
+        assert_eq!(new.sections[1].slot(), Slot::new(Size::Quarter, Width::Full));
+        assert_eq!(new.overfull().as_deref(), Some("page 1 is half too full"));
+        let html = settings_html("x", &new, Ok(vec![]), Notice::default(), false);
+        assert!(html.contains("Over-full: page 1 is half too full") && html.contains("class=\"sheet over\""));
+        assert!(html.contains("<span class=err>Over-full by half</span>"));
+        assert!(html.contains("Does not fit: left out of the issue"));
+
+        // Adding picks a size that still fits, and refuses a full page.
+        assert_eq!(
+            fitting_slot(&cfg, 1, Slot::new(Size::Half, Width::Full)),
+            Some(Slot::new(Size::Quarter, Width::Full))
+        );
+        assert_eq!(
+            fitting_slot(&cfg, 2, Slot::new(Size::Half, Width::Full)),
+            Some(Slot::new(Size::Half, Width::Full))
+        );
+        cfg.sections.push(Section::new("weather", 1));
+        assert_eq!(fitting_slot(&cfg, 1, Slot::new(Size::Quarter, Width::Half)), None);
     }
 
     #[test]
@@ -1056,7 +1233,7 @@ mod tests {
         settings.insert("language".into(), "es".into()); // puzzles used to have its own
         let old = Publication {
             language: "es".into(),
-            sections: vec![Section { widget: "puzzles".into(), page: 1, settings }],
+            sections: vec![Section { settings, ..Section::new("puzzles", 1) }],
             ..Default::default()
         };
         let html = settings_html("x", &old, Ok(vec![]), Notice::default(), false);
@@ -1106,10 +1283,7 @@ mod tests {
     #[tokio::test]
     async fn invalid_widget_setting_is_rejected_with_inline_error_and_not_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let old = Publication {
-            sections: vec![Section { widget: "weather".into(), page: 1, settings: Default::default() }],
-            ..Default::default()
-        };
+        let old = Publication { sections: vec![Section::new("weather", 1)], ..Default::default() };
         let slug = config::create(dir.path(), &old).unwrap();
         let st = Arc::new(AppState { data_dir: dir.path().into(), dry_run: true, lock: Default::default() });
         let form = [("title", "X"), ("s0_page", "1"), ("s0_f_units", "kelvin"), ("then", "save")]
@@ -1164,9 +1338,9 @@ mod tests {
             title: "The Springfield Times".into(),
             pages: 2,
             sections: vec![
-                Section { widget: "hackernews".into(), page: 1, settings: Default::default() },
-                Section { widget: "weather".into(), page: 2, settings: Default::default() },
-                Section { widget: "nope".into(), page: 1, settings: Default::default() },
+                Section::new("hackernews", 1),
+                Section::new("weather", 2),
+                Section::new("nope", 1),
             ],
             ..Default::default()
         };
@@ -1177,12 +1351,17 @@ mod tests {
         assert!(html.contains("<span>front</span>") && html.contains("<span>back of 1</span>"));
         assert!(html.contains("<div class=mast>The Springfield Times</div>"));
         // Blocks open their editor; "Move to page" is a plain radio group posted with the form.
-        assert!(html.contains("href=#s1 data-s=1>Weather"), "{html}");
+        assert!(
+            html.contains(
+                "href=#s1 data-s=1 style=\"grid-row:2/span 3;grid-column:1/3\">Weather<small>Quarter"
+            ),
+            "{html}"
+        );
         assert!(html.contains("<input type=radio name=s1_page value=2 checked>"));
         assert!(html.contains("<input type=radio name=s0_page value=2>"));
         assert!(html.contains("<button class=rm name=s0_delete value=on>"));
         // Stored config the page can't edit is flagged on its block.
-        assert!(html.contains("<a class=\"blk err\" href=#s2 data-s=2>nope<small>unknown widget"), "{html}");
+        assert!(html.contains("<a class=\"blk err\" href=#s2 data-s=2 style=\"grid-row:8/span 3;grid-column:1/3\">nope<small>Quarter · unknown widget"), "{html}");
         // Each page's "+ add here" opens an add form for that page.
         assert!(html.contains("href=#add2>+ add here"));
         assert!(html.contains("<form id=add2 method=post action=/p/x/sections/add>"));

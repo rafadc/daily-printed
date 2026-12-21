@@ -2,6 +2,7 @@
 
 use crate::config::{Printer, Publication};
 use crate::render::{self, Issue, RenderedSection};
+use crate::slot::{Room, Slot};
 use crate::widgets::editorial::{self, Digest};
 use crate::widgets::{self, Ctx};
 use crate::{i18n, llm};
@@ -21,13 +22,16 @@ pub async fn build(cfg: &Publication) -> Result<Vec<u8>> {
         eprintln!("LLM disabled: {e:#}");
         None
     });
-    let ctx = Ctx { http: &http, llm: llm.as_deref(), lang: &cfg.language };
+    let ctx = Ctx { http: &http, llm: llm.as_deref(), lang: &cfg.language, room: Room::new(Slot::PAGE, 1) };
+    if let Some(over) = cfg.overfull() {
+        eprintln!("{}: {over}; sections past the bottom of a page are left out", cfg.title);
+    }
 
     // Editorials sum up the other sections, so they run once those are done.
     let layout = cfg.layout();
-    let mut pages = join_all(layout.iter().map(|page| {
-        join_all(page.iter().map(|s| async {
-            if s.widget == editorial::ID { None } else { Some(section(s, &ctx, 0, &[]).await) }
+    let mut pages = join_all(layout.iter().enumerate().map(|(i, page)| {
+        join_all(page.iter().map(move |s| async move {
+            if s.widget == editorial::ID { None } else { Some(section(s, &ctx, i + 1, &[]).await) }
         }))
     }))
     .await;
@@ -58,7 +62,7 @@ pub async fn build(cfg: &Publication) -> Result<Vec<u8>> {
     tokio::task::spawn_blocking(move || render::issue_pdf(&mut issue)).await?
 }
 
-/// One section; `page` and `issue` are what an editorial on that page sums up. Failures (bad settings, errors, panics, timeouts) become a "could not load" note
+/// One section on 1-based `page`; `issue` is what an editorial sums up. Failures (bad settings, errors, panics, timeouts) become a "could not load" note
 /// on the page instead of failing the issue.
 async fn section(
     s: &crate::config::Section,
@@ -66,9 +70,11 @@ async fn section(
     page: usize,
     issue: &[Digest],
 ) -> (RenderedSection, Option<String>) {
+    let slot = s.slot();
+    let ctx = &Ctx { room: Room::new(slot, page), ..*ctx };
+    let done = |title: String, body| RenderedSection { title, body, slot };
     let Some(w) = widgets::find(&s.widget) else {
-        let body = Err(format!("unknown widget {:?}", s.widget));
-        return (RenderedSection { title: s.widget.clone(), body }, None);
+        return (done(s.widget.clone(), Err(format!("unknown widget {:?}", s.widget))), None);
     };
     let settings = widgets::with_defaults(&w.fields(), &s.settings);
     // Default titles are English; a title of the user's own is left as written.
@@ -78,7 +84,7 @@ async fn section(
     };
     let title = i18n::t(ctx.lang, title).to_string();
     if let Err(e) = widgets::check(&w.fields(), &settings) {
-        return (RenderedSection { title, body: Err(e) }, None);
+        return (done(title, Err(e)), None);
     }
     let fetch = if w.id() == editorial::ID {
         editorial::write(&settings, ctx, page, issue).boxed()
@@ -87,13 +93,13 @@ async fn section(
     };
     let fetch = AssertUnwindSafe(fetch).catch_unwind();
     let body = match tokio::time::timeout(Duration::from_secs(180), fetch).await {
-        Ok(Ok(Ok(out))) => return (RenderedSection { title, body: Ok(out.typst) }, Some(out.digest)),
+        Ok(Ok(Ok(out))) => return (done(title, Ok(out.typst)), Some(out.digest)),
         Ok(Ok(Err(e))) => format!("{e:#}"),
         Ok(Err(_)) => i18n::t(ctx.lang, "the widget crashed").into(),
         Err(_) => i18n::t(ctx.lang, "timed out").into(),
     };
     eprintln!("section {}: {body}", w.id());
-    (RenderedSection { title, body: Err(body) }, None)
+    (done(title, Err(body)), None)
 }
 
 pub fn lp_args(p: &Printer, file: &Path) -> Vec<String> {
@@ -155,15 +161,15 @@ mod tests {
     #[tokio::test]
     async fn failing_widget_yields_issue_with_error_note() {
         let http = reqwest::Client::new();
-        let ctx = Ctx { http: &http, llm: None, lang: "en" };
-        let mut s = Section { widget: "weather".into(), page: 1, settings: Default::default() };
+        let ctx = Ctx { http: &http, llm: None, lang: "en", room: Room::new(Slot::PAGE, 1) };
+        let mut s = Section::new("weather", 1);
         s.settings.insert("units".into(), "kelvin".into());
         let (bad_settings, digest) = section(&s, &ctx, 1, &[]).await; // fails before any network call
         assert!(digest.is_none());
         assert!(bad_settings.body.as_ref().unwrap_err().contains("celsius, fahrenheit"));
 
-        let broken_typst = RenderedSection { title: "Broken".into(), body: Ok("#nope(".into()) };
-        let fine = RenderedSection { title: "Fine".into(), body: Ok("All good.".into()) };
+        let broken_typst = RenderedSection::new("Broken", Ok("#nope(".into()));
+        let fine = RenderedSection::new("Fine", Ok("All good.".into()));
         let mut ed = Issue {
             title: "Test".into(),
             date: "today".into(),

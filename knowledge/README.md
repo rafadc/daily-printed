@@ -33,6 +33,7 @@ Run `knowledge/validate.sh` to check that every concept file has the required fr
 |---|---|---|
 | [[Publication]] | Critical | One configured newspaper: title, language, pages, sections, printer, schedule. |
 | [[Issue]] | Critical | One generated copy of a publication for a date: the PDF that is previewed or printed. |
+| [[Slot]] | Critical | The fixed box a section fills on its page: a share of the height, full width or one column. |
 
 ## Tag vocabulary
 

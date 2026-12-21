@@ -1,6 +1,7 @@
 //! Widgets produce the sections of the newspaper. See CONTRIBUTING.md for how to add one.
 
 use crate::llm::Llm;
+use crate::slot::{Room, Size, Slot, Width};
 use anyhow::Result;
 use async_trait::async_trait;
 
@@ -53,16 +54,24 @@ pub trait Widget: Send + Sync {
     fn name(&self) -> &'static str;
     /// Settings shown in the settings form; defaults are filled in before `fetch`.
     fn fields(&self) -> Vec<Field>;
+    /// Size and width of a new section of this widget, and of old ones that don't set them.
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Third, Width::Full)
+    }
     /// Fetch data and render it as a Typst snippet (see `render.rs` for the helpers in scope).
+    /// The snippet must fit `ctx.room`: show only as much as fits, through [`fit`] or [`prose`].
     async fn fetch(&self, settings: &toml::Table, ctx: &Ctx<'_>) -> Result<Output>;
 }
 
+#[derive(Clone, Copy)]
 pub struct Ctx<'a> {
     pub http: &'a reqwest::Client,
     /// `None` in plain mode.
     pub llm: Option<&'a dyn Llm>,
     /// Publication language, a BCP 47 code. Fixed text goes through `crate::i18n`.
     pub lang: &'a str,
+    /// The space this section has on its page, to decide how much to fetch and print.
+    pub room: Room,
 }
 
 pub struct Output {
@@ -161,6 +170,58 @@ pub fn get_int(s: &toml::Table, key: &str) -> i64 {
     s.get(key).and_then(|v| v.as_integer()).unwrap_or_default()
 }
 
+/// Typst call showing as many whole `items` (Typst expressions, e.g. `[...]` or `block(...)`) as
+/// fit the section, in reading order down `cols` columns, then "…and N more" for the rest. `total`
+/// counts the items that exist, including any not passed in.
+pub fn fit(items: &[String], cols: usize, total: usize) -> String {
+    fit_with(items, cols, total, "")
+}
+
+/// [`fit`] with extra named arguments for the Typst `fit`, e.g. `"spacing: 0.3em"`.
+pub fn fit_with(items: &[String], cols: usize, total: usize, extra: &str) -> String {
+    let list = if items.is_empty() { "()".to_string() } else { format!("({},)", items.join(", ")) };
+    let extra = if extra.is_empty() { String::new() } else { format!(", {extra}") };
+    format!("#fit({list}, cols: {cols}, total: {}{extra})\n", total.max(items.len()))
+}
+
+/// Typst call showing the largest `k` <= `n` for which `build` (a Typst expression using `k`, e.g.
+/// a table of `rows.slice(0, k)`) fits the section, then "…and N more" for the rest of `total`.
+pub fn fit_n(n: usize, total: usize, build: &str) -> String {
+    format!("#fit-n({n}, total: {}, k => {build})\n", total.max(n))
+}
+
+/// Typst call printing prose in `cols` columns, cut after the last whole sentence that fits.
+/// Paragraphs are separated by blank lines.
+pub fn prose(t: &str, cols: usize) -> String {
+    let mut parts = vec![];
+    for p in t.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        if !parts.is_empty() {
+            parts.push(text("\n"));
+        }
+        parts.extend(sentences(p).iter().map(|s| text(s)));
+    }
+    if parts.is_empty() {
+        return String::new();
+    }
+    format!("#prose(({},), cols: {cols})\n", parts.join(", "))
+}
+
+/// Split a paragraph after `.`, `!` or `?` followed by a space.
+fn sentences(p: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let mut start = 0;
+    let b = p.as_bytes();
+    for i in 0..b.len().saturating_sub(1) {
+        if matches!(b[i], b'.' | b'!' | b'?') && b[i + 1] == b' ' {
+            out.push(p[start..=i].trim());
+            start = i + 1;
+        }
+    }
+    out.push(p[start..].trim());
+    out.retain(|s| !s.is_empty());
+    out
+}
+
 /// Escape arbitrary text as a Typst string literal, e.g. `#text("…")` → use as `#{text(x)}` or
 /// pass to helper functions. External text must never be pasted into markup raw.
 pub fn text(s: &str) -> String {
@@ -178,6 +239,18 @@ pub fn text(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+/// `n` words of filler, for oversized test data.
+#[cfg(test)]
+pub fn long(n: usize) -> String {
+    vec!["word"; n].join(" ")
+}
+
+/// A whole page, for widget tests.
+#[cfg(test)]
+pub fn full_room() -> Room {
+    Room::new(Slot::PAGE, 2)
 }
 
 #[cfg(test)]
@@ -200,6 +273,106 @@ mod tests {
             self.0.lock().unwrap().push(system.to_string());
             Ok("summary".into())
         }
+    }
+
+    /// Every widget fed far more than fits, on a four-page issue with full and half-width slots
+    /// of every size: exactly four sheets, and nothing falls back to an error note.
+    #[test]
+    fn oversized_widgets_print_exactly_the_configured_pages() {
+        use crate::render::{Issue, RenderedSection};
+        use crate::slot::Size::*;
+        use Width::{Full as F, Half as H};
+        type Make = fn(&Room) -> String;
+        let pages: Vec<Vec<(Make, Size, Width)>> = vec![
+            vec![
+                (editorial::oversized, Third, F),
+                (weather::oversized, Quarter, F),
+                (homeassistant::oversized, Quarter, H),
+                (transport::oversized, Quarter, H),
+            ],
+            vec![
+                (hackernews::oversized, Half, F),
+                (rss::oversized, Third, H),
+                (podcasts::oversized, Half, H),
+            ],
+            vec![
+                (puzzles::oversized, Half, F),
+                (onthisday::oversized, Quarter, F),
+                (markets::oversized, Quarter, F),
+            ],
+            vec![
+                (email::oversized, Quarter, F),
+                (github::oversized, Quarter, F),
+                (tasks::oversized, Quarter, H),
+                (agenda::oversized, Quarter, H),
+                (sports::oversized, Quarter, H),
+                (podcasts::oversized, Quarter, H),
+            ],
+        ];
+        let pages: Vec<Vec<RenderedSection>> = pages
+            .iter()
+            .enumerate()
+            .map(|(i, page)| {
+                page.iter()
+                    .map(|&(make, size, width)| {
+                        let slot = Slot::new(size, width);
+                        RenderedSection {
+                            slot,
+                            ..RenderedSection::new("Section", Ok(make(&Room::new(slot, i + 1))))
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        for (i, p) in pages.iter().enumerate() {
+            assert!(
+                crate::slot::plan(&p.iter().map(|s| s.slot).collect::<Vec<_>>()).1 <= crate::slot::PAGE,
+                "page {i}"
+            );
+        }
+        let ed = Issue { title: "Big".into(), date: "today".into(), lang: "en".into(), color: true, pages };
+        assert_eq!(crate::render::page_count(&ed).unwrap(), 4);
+    }
+
+    /// Writes the sample issue shown in `docs/` (made-up and recorded data) to `$DOCS_SAMPLE_PDF`:
+    /// `DOCS_SAMPLE_PDF=/tmp/sample.pdf cargo test docs_sample_issue -- --ignored`.
+    #[test]
+    #[ignore]
+    fn docs_sample_issue() {
+        use crate::render::{Issue, RenderedSection};
+        use crate::slot::Size::*;
+        type Make = fn(&Room) -> String;
+        let sections: [(&str, Make, Size, Width); 4] = [
+            ("Hacker News", hackernews::sample, Half, Width::Full),
+            ("Weather", weather::sample, Quarter, Width::Full),
+            ("On this day", onthisday::sample, Quarter, Width::Half),
+            ("Markets", markets::sample, Quarter, Width::Half),
+        ];
+        let page = sections
+            .iter()
+            .map(|&(title, make, size, width)| {
+                let slot = Slot::new(size, width);
+                RenderedSection { slot, ..RenderedSection::new(title, Ok(make(&Room::new(slot, 1)))) }
+            })
+            .collect();
+        let mut ed = Issue {
+            title: "The Springfield Times".into(),
+            date: "Monday, 21 December 2026".into(),
+            lang: "en".into(),
+            color: true,
+            pages: vec![page],
+        };
+        let pdf = crate::render::issue_pdf(&mut ed).unwrap();
+        std::fs::write(std::env::var("DOCS_SAMPLE_PDF").expect("set DOCS_SAMPLE_PDF"), pdf).unwrap();
+    }
+
+    #[test]
+    fn prose_splits_sentences_and_paragraphs() {
+        assert_eq!(sentences("One. Two? Three! Dr.Who"), ["One.", "Two?", "Three!", "Dr.Who"]);
+        let p = prose("A b. C d.\n\nE.", 2);
+        assert_eq!(p, "#prose((\"A b.\", \"C d.\", \"\\n\", \"E.\",), cols: 2)\n");
+        assert_eq!(fit(&[], 1, 0), "#fit((), cols: 1, total: 0)\n");
+        assert_eq!(fit(&["[a]".into()], 2, 5), "#fit(([a],), cols: 2, total: 5)\n");
     }
 
     #[test]

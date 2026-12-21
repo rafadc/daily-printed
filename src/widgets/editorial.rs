@@ -1,8 +1,9 @@
 //! A short opening column about the rest of the issue. Unlike other widgets it reads what the
 //! other sections fetched, so `issue.rs` runs it after them and calls [`write`] directly.
 
-use super::{Ctx, Field, FieldKind, Output, Widget, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_str, prose, text};
 use crate::i18n::{self, t, tf};
+use crate::slot::{Size, Slot, Width};
 use anyhow::Result;
 use async_trait::async_trait;
 
@@ -27,15 +28,12 @@ impl Widget for Editorial {
     fn name(&self) -> &'static str {
         "Editorial"
     }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Third, Width::Full)
+    }
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::new("title", "Section title", FieldKind::Text, "From the editor"),
-            Field::new(
-                "length",
-                "Length (with an LLM)",
-                FieldKind::Select(&["short", "medium", "long"]),
-                "short",
-            ),
             Field::new(
                 "tone",
                 "Tone (with an LLM)",
@@ -71,22 +69,21 @@ pub async fn write(s: &toml::Table, ctx: &Ctx<'_>, page: usize, issue: &[Digest]
             digest: String::new(),
         });
     }
+    let cols = ctx.room.columns(2);
     if let Some(llm) = ctx.llm {
         // The LLM providers set their own request timeouts.
-        match llm.complete(&system(s, ctx.lang), &prompt(&picked), 900).await {
-            Ok(t) => return Ok(column(&t)),
+        let words = ctx.room.words(cols).clamp(30, 600);
+        match llm.complete(&system(s, words, ctx.lang), &prompt(&picked), (words * 3) as u32 + 100).await {
+            Ok(t) => return Ok(column(&t, cols)),
             Err(e) => eprintln!("editorial: LLM failed, printing the plain list: {e:#}"),
         }
     }
     Ok(contents(&picked, page, ctx.lang))
 }
 
-fn system(s: &toml::Table, lang: &str) -> String {
-    let words = match get_str(s, "length") {
-        "long" => "220-300",
-        "medium" => "130-180",
-        _ => "70-110",
-    };
+/// `words` is what fills the section; ask for a little less so it ends on its own.
+fn system(s: &toml::Table, words: usize, lang: &str) -> String {
+    let words = format!("about {}, never more than {words}", words * 4 / 5);
     let tone = match get_str(s, "tone") {
         "witty" => "Witty and playful, with a light touch of humour, never mean.",
         "serious" => "Serious and measured, like a broadsheet leader.",
@@ -106,14 +103,9 @@ fn prompt(picked: &[&Digest]) -> String {
     format!("Today's sections:\n\n{}", sections.join("\n\n"))
 }
 
-/// LLM prose in two columns, one Typst paragraph per paragraph of text.
-fn column(t: &str) -> Output {
-    let paras: Vec<String> =
-        t.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).map(|p| format!("#{}", text(p))).collect();
-    Output {
-        typst: format!("#columns(2, gutter: 1.4em)[\n#set text(size: 10.5pt)\n{}\n]", paras.join("\n\n")),
-        digest: t.to_string(),
-    }
+/// LLM prose in `cols` columns, cut after the last sentence that fits.
+fn column(t: &str, cols: usize) -> Output {
+    Output { typst: format!("#set text(size: 10.5pt)\n{}", prose(t, cols)), digest: t.to_string() }
 }
 
 /// Plain mode: one line per section with its first headline.
@@ -127,20 +119,14 @@ fn contents(picked: &[&Digest], page: usize, lang: &str) -> Output {
                 format!(" #text(fill: muted)[· #{}]", text(&tf(lang, "p. {}", &[&d.page])))
             };
             match headline(&d.digest) {
-                Some(h) => format!("[#strong({}): #{}{where_}]", text(&d.title), text(&h)),
-                None => format!("[#strong({}){where_}]", text(&d.title)),
+                Some(h) => format!("[• #strong({}): #{}{where_}]", text(&d.title), text(&h)),
+                None => format!("[• #strong({}){where_}]", text(&d.title)),
             }
         })
         .collect();
     let lines: Vec<String> = picked.iter().map(|d| format!("- {}", d.title)).collect();
-    Output {
-        typst: format!(
-            "#kicker({})\n#list(tight: true, {})",
-            text(t(lang, "In today's issue")),
-            items.join(", ")
-        ),
-        digest: lines.join("\n"),
-    }
+    let head = format!("head: kicker({})", text(t(lang, "In today's issue")));
+    Output { typst: fit_with(&items, 1, items.len(), &head), digest: lines.join("\n") }
 }
 
 /// First line of a digest, without list markers, cut to fit one or two printed lines.
@@ -154,10 +140,17 @@ fn headline(digest: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+pub(crate) fn oversized(room: &crate::slot::Room) -> String {
+    let words = super::long(3000);
+    let prose = words.replace("word word word word word word word", "word word word word word word word.");
+    column(&prose, room.columns(2)).typst
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::llm::Llm;
-    use crate::render::{self, Issue, RenderedSection};
+    use crate::render;
 
     /// Digests as the hackernews and weather widgets write them.
     fn issue() -> Vec<Digest> {
@@ -197,20 +190,17 @@ mod tests {
     }
 
     fn compiles(typst: &str) {
-        let ed = Issue {
-            title: "Test".into(),
-            date: "today".into(),
-            lang: "en".into(),
-            color: false,
-            pages: vec![vec![RenderedSection { title: "From the editor".into(), body: Ok(typst.into()) }]],
-        };
-        assert!(render::pdf(render::source(&ed)).is_ok(), "{typst}");
+        assert!(render::pdf(render::source(&render::sample(typst, Slot::PAGE))).is_ok(), "{typst}");
+    }
+
+    fn ctx<'a>(http: &'a reqwest::Client, llm: Option<&'a dyn Llm>, lang: &'a str) -> Ctx<'a> {
+        Ctx { http, llm, lang, room: crate::slot::Room::new(Slot::PAGE, 1) }
     }
 
     #[tokio::test]
     async fn plain_mode_lists_section_headlines() {
         let http = reqwest::Client::new();
-        let ctx = Ctx { http: &http, llm: None, lang: "en" };
+        let ctx = ctx(&http, None, "en");
         let out = write(&settings(&[]), &ctx, 1, &issue()).await.unwrap();
         assert!(out.typst.contains("In today's issue"));
         assert!(out.typst.contains(
@@ -231,13 +221,13 @@ mod tests {
         let http = reqwest::Client::new();
         let s = settings(&[("tone", "witty")]);
         let llm = FakeLlm(Ok("A *quiet* day, #at home.\n\nTea at four."));
-        let out = write(&s, &Ctx { http: &http, llm: Some(&llm), lang: "es" }, 1, &issue()).await.unwrap();
-        assert!(out.typst.contains(r##"#"A *quiet* day, #at home.""##), "{}", out.typst);
-        assert!(out.typst.contains("columns(2"));
+        let out = write(&s, &ctx(&http, Some(&llm), "es"), 1, &issue()).await.unwrap();
+        assert!(out.typst.contains(r##""A *quiet* day, #at home.""##), "{}", out.typst);
+        assert!(out.typst.contains("cols: 2"));
         compiles(&out.typst);
 
         let broken = FakeLlm(Err("rate limited"));
-        let out = write(&s, &Ctx { http: &http, llm: Some(&broken), lang: "es" }, 1, &issue()).await.unwrap();
+        let out = write(&s, &ctx(&http, Some(&broken), "es"), 1, &issue()).await.unwrap();
         assert!(out.typst.contains("En la edición de hoy") && out.typst.contains("pág. 2"), "{}", out.typst);
     }
 

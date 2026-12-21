@@ -20,6 +20,7 @@ and never commit real configs or API keys.
 |---|---|
 | `src/main.rs` | CLI, the legacy `config.toml` migration on startup and the daily scheduler |
 | `src/config.rs` | `Publication` model, load/save, the publications on disk (create, rename, duplicate, delete, migrate), page layout |
+| `src/slot.rs` | Slots: section sizes and widths, how a page's sections are placed, the room each one gets |
 | `src/web.rs` | Publication list and make-up page (axum, plain HTML forms) |
 | `src/issue.rs` | Builds an issue (fetch sections, then editorials, render) and prints it with `lp` |
 | `src/render.rs` | Typst template and PDF compilation |
@@ -71,6 +72,28 @@ impl Widget for Quote {
 
 2. Register it in `src/widgets/mod.rs`: add `pub mod my_widget;` and
    `Box::new(my_widget::Quote)` to `registry()`.
+3. Optionally give it a default size with `fn slot(&self) -> Slot` (a third of the page,
+   full width, if you don't).
+
+### Fitting the slot
+
+Every section prints in a fixed box on its page, its slot (see
+`knowledge/Slot.md`). The box clips, so nothing ever spills onto another section or
+another sheet, but clipping alone cuts text mid-line. Make the content fit:
+
+- `ctx.room` is the space you have (`width_mm`, `height_mm`, `columns(n)` for how many
+  text columns to use, `items(lines_each, cols)` for a rough count). Use it to fetch,
+  summarize or ask the LLM for no more than fits.
+- Print lists with `widgets::fit(&items, cols, total)`: each item is a Typst
+  expression (`[...]`, `block(...)`), and the renderer measures them, shows as many
+  whole items as fit down the columns and ends with "…and N more" (`total` counts the
+  items you didn't pass too). `fit_with` takes extra options such as `head: kicker(..)`
+  for a heading above the list.
+- For tables, `widgets::fit_n(n, total, "k => ...")` shows the largest `k` rows that fit.
+- For prose (LLM text), `widgets::prose(text, cols)` ends after the last whole sentence
+  that fits.
+- Typst's `layout` sees the whole slot, not what is left of it: put headings in the
+  `head:` of `fit`, or inside the content you fit, never loose above it.
 
 That's it: it shows up under *Add a section* on the settings page.
 
@@ -85,7 +108,8 @@ Guidelines:
 - Everything must work without an LLM. Use `ctx.llm` only to improve the output,
   and fall back when it fails.
 - In the Typst snippet you can use `accent` (red in color mode, black in B&W),
-  `muted` (grey), `kicker(..)`, `columns(..)`, `table(..)` and anything else in Typst.
+  `muted` (grey), `kicker(..)`, `fit(..)`, `fit-n(..)`, `prose(..)`, `table(..)` and
+  anything else in Typst (but no `pagebreak`: a section never leaves its slot).
   Keep it readable in black & white.
 - An issue has one language, `ctx.lang` (a BCP 47 code). Pass every fixed text you
   print through `i18n::t(ctx.lang, "English text")` (or `i18n::tf` with `{}` arguments,

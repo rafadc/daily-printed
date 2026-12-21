@@ -1,3 +1,4 @@
+use crate::slot::{self, Size, Slot, Width};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -55,6 +56,12 @@ pub struct Section {
     pub widget: String,
     /// 1-based page this section is printed on.
     pub page: u32,
+    /// Share of the page's height; `None` = the widget's default (see [`Section::slot`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Size>,
+    /// Full page width or one of two columns; `None` = the widget's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Width>,
     /// Widget-specific settings (see `Widget::fields`).
     #[serde(default)]
     pub settings: toml::Table,
@@ -120,7 +127,7 @@ impl Publication {
         let id = crate::widgets::editorial::ID;
         if self.llm.editorial.take() == Some(true) && llm_on && !self.sections.iter().any(|s| s.widget == id)
         {
-            self.sections.insert(0, Section { widget: id.into(), page: 1, settings: toml::Table::new() });
+            self.sections.insert(0, Section::new(id, 1));
         }
     }
 
@@ -137,6 +144,52 @@ impl Publication {
             out[(s.page.clamp(1, pages) - 1) as usize].push(s);
         }
         out
+    }
+}
+
+impl Section {
+    pub fn new(widget: &str, page: u32) -> Self {
+        Section { widget: widget.into(), page, size: None, width: None, settings: toml::Table::new() }
+    }
+
+    /// The slot this section fills: its own size and width, else its widget's default.
+    pub fn slot(&self) -> Slot {
+        // An unknown widget only prints a short note.
+        let default =
+            crate::widgets::find(&self.widget).map_or(Slot::new(Size::Quarter, Width::Full), |w| w.slot());
+        Slot::new(self.size.unwrap_or(default.size), self.width.unwrap_or(default.width))
+    }
+}
+
+impl Publication {
+    /// Twelfths of each page its sections use (see [`slot::plan`]); more than [`slot::PAGE`] is
+    /// an over-full page.
+    pub fn page_use(&self) -> Vec<u32> {
+        self.layout().iter().map(|p| slot::plan(&p.iter().map(|s| s.slot()).collect::<Vec<_>>()).1).collect()
+    }
+
+    /// 1-based pages whose sections don't fit, as a message for the user; `None` when all fit.
+    pub fn overfull(&self) -> Option<String> {
+        let over: Vec<String> = self
+            .page_use()
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| **u > slot::PAGE)
+            .map(|(i, u)| format!("page {} is {} too full", i + 1, twelfths(u - slot::PAGE)))
+            .collect();
+        (!over.is_empty()).then(|| over.join(", "))
+    }
+}
+
+/// "a quarter", "a third", "5/12"… of a page, for messages.
+pub fn twelfths(n: u32) -> String {
+    match n {
+        0 => "nothing".into(),
+        3 => "a quarter".into(),
+        4 => "a third".into(),
+        6 => "half".into(),
+        12 => "a whole page".into(),
+        n => format!("{n}/12 of a page"),
     }
 }
 
@@ -278,7 +331,7 @@ mod tests {
     use super::*;
 
     fn section(widget: &str, page: u32) -> Section {
-        Section { widget: widget.into(), page, settings: toml::Table::new() }
+        Section::new(widget, page)
     }
 
     #[test]
@@ -465,6 +518,55 @@ mod tests {
         }
         std::fs::write(Publication::path(dir.path()), "language = \"es\"\n").unwrap();
         assert_eq!(Publication::load(dir.path()).unwrap().language, "es");
+    }
+
+    #[test]
+    fn old_sections_without_a_size_get_their_widget_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = "pages = 1\n[[sections]]\nwidget = \"puzzles\"\npage = 1\n\
+                   [[sections]]\nwidget = \"weather\"\npage = 1\n[[sections]]\nwidget = \"gone\"\npage = 1\n";
+        std::fs::write(Publication::path(dir.path()), old).unwrap();
+        let mut cfg = Publication::load(dir.path()).unwrap();
+        let slots: Vec<Slot> = cfg.sections.iter().map(Section::slot).collect();
+        assert_eq!(
+            slots,
+            [
+                Slot::new(Size::Half, Width::Full),
+                Slot::new(Size::Quarter, Width::Full),
+                Slot::new(Size::Quarter, Width::Full) // unknown widget: room for its note
+            ]
+        );
+        // Saving keeps them unset (the default can change), an explicit size round-trips.
+        cfg.save(dir.path()).unwrap();
+        assert!(!std::fs::read_to_string(Publication::path(dir.path())).unwrap().contains("size"));
+        cfg.sections[1].size = Some(Size::Third);
+        cfg.sections[1].width = Some(Width::Half);
+        cfg.save(dir.path()).unwrap();
+        let text = std::fs::read_to_string(Publication::path(dir.path())).unwrap();
+        assert!(text.contains("size = \"third\"") && text.contains("width = \"half\""), "{text}");
+        assert_eq!(Publication::load(dir.path()).unwrap(), cfg);
+    }
+
+    #[test]
+    fn over_full_pages_are_reported() {
+        let sized = |w: &str, page, size| Section { size: Some(size), ..section(w, page) };
+        let mut cfg = Publication {
+            pages: 2,
+            sections: vec![
+                sized("rss", 1, Size::Half),
+                sized("rss", 1, Size::Half),
+                sized("rss", 2, Size::Full),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(cfg.page_use(), [12, 12]);
+        assert_eq!(cfg.overfull(), None);
+        cfg.sections.push(sized("weather", 1, Size::Quarter));
+        cfg.sections.push(sized("weather", 2, Size::Third));
+        assert_eq!(
+            cfg.overfull().as_deref(),
+            Some("page 1 is a quarter too full, page 2 is a third too full")
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
-use super::{Ctx, Field, FieldKind, Output, Widget, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_n, get_str, text};
 use crate::i18n::{self, t, tf};
+use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, Utc};
@@ -25,6 +26,9 @@ impl Widget for Sports {
     }
     fn name(&self) -> &'static str {
         "Sports results & fixtures"
+    }
+    fn slot(&self) -> Slot {
+        Slot::new(Size::Third, Width::Half)
     }
     fn fields(&self) -> Vec<Field> {
         vec![
@@ -290,7 +294,7 @@ fn render(
         // A started or finished fixture shows its score and status instead of the kick-off time.
         let note = if !time || e.score.is_none() { when(e, time) } else { e.status.clone() };
         format!(
-            "text(size: 8pt, {}), {}, text(weight: {}, {}), {}, text(size: 7.5pt, fill: muted, {}),",
+            "(text(size: 8pt, {}), {}, text(weight: {}, {}), {}, text(size: 7.5pt, fill: muted, {}),)",
             text(&note),
             text(&e.home),
             if bold { "\"bold\"" } else { "\"regular\"" },
@@ -299,31 +303,41 @@ fn render(
             text(&e.league),
         )
     };
-    let table = |label: &str, events: &[Event], time: bool| {
-        if events.is_empty() {
-            return String::new();
-        }
-        let rows: String = events.iter().map(|e| row(e, time)).collect::<Vec<_>>().join("\n  ");
+    let rows = |events: &[Event], time: bool| {
+        let r: Vec<String> = events.iter().map(|e| row(e, time)).collect();
+        if r.is_empty() { "()".to_string() } else { format!("({},)", r.join(",\n  ")) }
+    };
+    let missing = if missing.is_empty() {
+        String::new()
+    } else {
+        format!("text(size: 7pt, fill: muted, {})", text(&tf(lang, "Not loaded: {}", &[&missing.join("; ")])))
+    };
+    let typst = if results.is_empty() && fixtures.is_empty() {
         format!(
-            "#kicker({})\n#table(columns: (auto, 1fr, auto, 1fr, auto), stroke: none, \
-             inset: (x: 3pt, y: 2.5pt), align: (left, right, center, left, right) .map(a => a + horizon),\n  \
-             table.hline(stroke: 0.4pt + muted),\n  {rows}\n  table.hline(stroke: 0.4pt + muted))\n",
-            text(t(lang, label))
+            "#text(fill: muted, style: \"italic\", {})\n#{{ {missing} }}\n",
+            text(t(lang, "No matches for your teams."))
+        )
+    } else {
+        // Results first, then fixtures: as many rows as fit.
+        let n = results.len() + fixtures.len();
+        format!(
+            "#let rres = {}\n#let rfix = {}\n\
+             #let stable(label, rs) = if rs.len() > 0 {{ kicker(label); table(columns: (auto, 1fr, auto, 1fr, auto), stroke: none, \
+             inset: (x: 3pt, y: 2.5pt), align: (left, right, center, left, right).map(a => a + horizon), \
+             table.hline(stroke: 0.4pt + muted), ..rs.flatten(), table.hline(stroke: 0.4pt + muted)) }}\n{}",
+            rows(results, false),
+            rows(fixtures, true),
+            fit_n(
+                n,
+                n,
+                &format!(
+                    "{{ stable({}, rres.slice(0, calc.min(k, rres.len()))); stable({}, rfix.slice(0, calc.max(0, k - rres.len()))); {missing} }}",
+                    text(t(lang, "Results")),
+                    text(t(lang, "Fixtures"))
+                )
+            )
         )
     };
-    let mut typst = table("Results", results, false) + &table("Fixtures", fixtures, true);
-    if typst.is_empty() {
-        typst = format!(
-            "#text(fill: muted, style: \"italic\", {})\n",
-            text(t(lang, "No matches for your teams."))
-        );
-    }
-    if !missing.is_empty() {
-        typst += &format!(
-            "#text(size: 7pt, fill: muted, {})\n",
-            text(&tf(lang, "Not loaded: {}", &[&missing.join("; ")]))
-        );
-    }
     let line = |e: &Event| match &e.score {
         Some((h, a)) => format!("{} {h}-{a} {} ({})", e.home, e.away, e.league),
         None => format!("{} v {} at {} ({})", e.home, e.away, when(e, true), e.league),
@@ -342,6 +356,24 @@ fn render(
         },
     );
     Output { typst, digest }
+}
+
+#[cfg(test)]
+pub(crate) fn oversized(_room: &crate::slot::Room) -> String {
+    let ev = |i: usize, score: bool| Event {
+        id: i.to_string(),
+        start: Utc::now(),
+        home: super::long(6),
+        away: super::long(6),
+        score: score.then(|| ("2".into(), "1".into())),
+        league: super::long(4),
+        status: "FT".into(),
+    };
+    let results: Vec<Event> = (0..80).map(|i| ev(i, true)).collect();
+    let fixtures: Vec<Event> = (0..80).map(|i| ev(i, false)).collect();
+    let missing: Vec<String> = (0..30).map(|_| super::long(10)).collect();
+    let tz: Tz = Tz::Fixed(FixedOffset::east_opt(0).unwrap());
+    render(&results, &fixtures, &missing, Utc::now().date_naive(), &tz, "en").typst
 }
 
 #[cfg(test)]
@@ -426,7 +458,7 @@ mod tests {
         r[0].home = "Evil #pagebreak() \"FC\"".into();
         let out = render(&r, &f, &["Nowhere (team not found)".into()], day("2026-12-19"), &utc(), "en");
         assert!(out.typst.contains(r#""Evil #pagebreak() \"FC\"""#), "{}", out.typst);
-        assert!(out.typst.contains("kicker(\"Results\")") && out.typst.contains("kicker(\"Fixtures\")"));
+        assert!(out.typst.contains("stable(\"Results\"") && out.typst.contains("stable(\"Fixtures\""));
         assert!(out.typst.contains("\"20:00\""), "today's kick-off time: {}", out.typst);
         assert!(out.typst.contains("Not loaded: Nowhere"));
         assert!(out.digest.contains("2-1 Riverside Rovers"), "{}", out.digest);
@@ -434,15 +466,10 @@ mod tests {
         assert!(empty.typst.contains("No matches"));
         let es = render(&r, &f, &[], day("2026-12-19"), &utc(), "es");
         assert!(
-            es.typst.contains("kicker(\"Resultados\")") && es.typst.contains("kicker(\"Próximos partidos\")")
+            es.typst.contains("stable(\"Resultados\"") && es.typst.contains("stable(\"Próximos partidos\"")
         );
         assert!(!es.typst.contains("Today"), "{}", es.typst);
-        assert!(
-            crate::render::pdf(format!(
-                "#let accent = black\n#let muted = gray\n#let kicker(b) = b\n{}",
-                out.typst
-            ))
-            .is_ok()
-        );
+        let ed = crate::render::sample(&out.typst, Slot::PAGE);
+        assert!(crate::render::pdf(crate::render::source(&ed)).is_ok());
     }
 }
