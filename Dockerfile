@@ -2,7 +2,7 @@
 # Multi-arch: Rust is cross-compiled on the build host (fast); only the slim
 # runtime stage runs under emulation for the target architecture.
 # cargo-chef compiles the dependencies in their own layer, so CI rebuilds them
-# only when Cargo.toml or Cargo.lock change.
+# only when Cargo.toml or Cargo.lock change, not on every source edit.
 FROM --platform=$BUILDPLATFORM lukemathwalker/cargo-chef:latest-rust-1-trixie AS chef
 WORKDIR /src
 
