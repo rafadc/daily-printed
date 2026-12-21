@@ -1,7 +1,16 @@
 # syntax=docker/dockerfile:1
 # Multi-arch: Rust is cross-compiled on the build host (fast); only the slim
 # runtime stage runs under emulation for the target architecture.
-FROM --platform=$BUILDPLATFORM rust:1-trixie AS build
+# cargo-chef compiles the dependencies in their own layer, so CI rebuilds them
+# only when Cargo.toml or Cargo.lock change.
+FROM --platform=$BUILDPLATFORM lukemathwalker/cargo-chef:latest-rust-1-trixie AS chef
+WORKDIR /src
+
+FROM chef AS planner
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS build
 ARG TARGETARCH
 RUN case "$TARGETARCH" in \
       amd64) echo x86_64-unknown-linux-gnu > /target; apt-get update && apt-get install -y --no-install-recommends gcc-x86-64-linux-gnu libc6-dev-amd64-cross ;; \
@@ -12,11 +21,10 @@ ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc \
     CC_x86_64_unknown_linux_gnu=x86_64-linux-gnu-gcc \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
     CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
-WORKDIR /src
+COPY --from=planner /src/recipe.json recipe.json
+RUN cargo chef cook --release --locked --target "$(cat /target)" --recipe-path recipe.json
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,target=/src/target,id=target-$TARGETARCH \
-    cargo build --release --locked --target "$(cat /target)" \
+RUN cargo build --release --locked --target "$(cat /target)" \
     && cp "target/$(cat /target)/release/daily-printed" /daily-printed
 
 FROM debian:trixie-slim
