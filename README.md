@@ -80,7 +80,10 @@ newspaper-style PDF and sends it to your CUPS printer.
   - *Public transport*: planned departures from your stops in a morning time window
     (line, destination, time; cancellations struck through), optionally only some
     lines, from the open [Transitous](https://transitous.org) API (no API key).
-    Stops are found by name; times are shown in the server's time zone (`TZ`).
+    Pick each stop in the section settings: type a name and choose from the matching stops,
+    shown with their town and transit feed, so a "Main Street" in another region can't slip
+    in. Stops typed as plain names (older publications) still print the first search match.
+    Times are shown in the server's time zone (`TZ`).
   - *Daily prompt*: a writing exercise to do by hand on the paper ("Write 5 business
     ideas"), followed by numbered ruled lines, one per item, spaced to fill the slot (fewer
     lines when they don't fit). Your own prompts, one per line (`Write 5 ideas` or

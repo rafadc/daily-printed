@@ -107,6 +107,9 @@ pub enum FieldKind {
     /// A credential: stored like `Text`, but never echoed back by the settings page.
     /// Submitting it blank keeps the stored value.
     Secret,
+    /// Public transport stops: stored like `Text` (see `transport::parse_stops`), edited with a
+    /// stop search in the settings page.
+    Stops,
 }
 
 impl Field {
@@ -147,7 +150,7 @@ pub fn check(fields: &[Field], settings: &toml::Table) -> Result<(), String> {
     for f in fields {
         let Some(v) = settings.get(f.key) else { continue };
         let ok = match f.kind {
-            FieldKind::Text | FieldKind::Lines | FieldKind::Secret => v.is_str(),
+            FieldKind::Text | FieldKind::Lines | FieldKind::Secret | FieldKind::Stops => v.is_str(),
             FieldKind::Number => v.is_integer(),
             FieldKind::Bool => v.is_bool(),
             FieldKind::Select(opts) => v.as_str().is_some_and(|s| opts.contains(&s)),
@@ -160,7 +163,9 @@ pub fn check(fields: &[Field], settings: &toml::Table) -> Result<(), String> {
                 FieldKind::Select(opts) => one_of(opts),
                 FieldKind::Number => "must be a whole number".into(),
                 FieldKind::Bool => "must be true or false".into(),
-                FieldKind::Text | FieldKind::Lines | FieldKind::Secret => "must be text".into(),
+                FieldKind::Text | FieldKind::Lines | FieldKind::Secret | FieldKind::Stops => {
+                    "must be text".into()
+                }
             };
             return Err(format!("invalid setting {} = {v}: {hint}", f.key));
         }

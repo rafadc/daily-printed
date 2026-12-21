@@ -4,7 +4,7 @@ use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use chrono::{DateTime, Local, NaiveTime, TimeZone, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 const API: &str = "https://api.transitous.org/api";
@@ -29,8 +29,7 @@ impl Widget for Transport {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::new("title", "Section title", FieldKind::Text, "Departures"),
-            Field::new("stops", "Stop names, separated by ; (searched on Transitous)", FieldKind::Text, "")
-                .required(),
+            Field::new("stops", "Stops", FieldKind::Stops, "").required(),
             Field::new("window", "Time window (HH:MM-HH:MM, local time)", FieldKind::Text, "07:00-09:00"),
             Field::new("lines", "Only these lines, comma separated (empty = all)", FieldKind::Text, ""),
             Field::new("max", "Max departures per stop", FieldKind::Number, 8),
@@ -38,8 +37,7 @@ impl Widget for Transport {
     }
 
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
-        let stops: Vec<&str> =
-            get_str(s, "stops").split(';').map(str::trim).filter(|n| !n.is_empty()).collect();
+        let stops = parse_stops(get_str(s, "stops"));
         if stops.is_empty() {
             bail!("set at least one stop name");
         }
@@ -55,8 +53,8 @@ impl Widget for Transport {
 
         // ponytail: one stop at a time to stay gentle on a free community API.
         let mut boards = vec![];
-        for name in stops {
-            boards.push(match board(ctx.http, name, start, secs, &filter, ctx.lang).await {
+        for (name, id) in stops {
+            boards.push(match board(ctx.http, API, name, id, start, secs, &filter, ctx.lang).await {
                 Ok(b) => b,
                 Err(e) => Board { stop: name.to_string(), departures: vec![], error: Some(format!("{e:#}")) },
             });
@@ -68,20 +66,36 @@ impl Widget for Transport {
     }
 }
 
+fn api(http: &reqwest::Client, base: &str, path: &str) -> reqwest::RequestBuilder {
+    http.get(format!("{base}{path}")).header(reqwest::header::USER_AGENT, USER_AGENT).timeout(TIMEOUT)
+}
+
+/// Departures from a stop picked by id, or from the first search match for a plain `name`.
+#[allow(clippy::too_many_arguments)]
 async fn board(
     http: &reqwest::Client,
+    base: &str,
     name: &str,
+    id: Option<&str>,
     start: DateTime<Local>,
     secs: i64,
     filter: &Filter,
     lang: &str,
 ) -> Result<Board> {
-    let get = |path: &str| {
-        http.get(format!("{API}{path}")).header(reqwest::header::USER_AGENT, USER_AGENT).timeout(TIMEOUT)
+    let (id, stop) = match id {
+        Some(id) => (id.to_string(), name.to_string()),
+        None => {
+            let body = geocode(api(http, base, "/v1/geocode"), name, lang)
+                .send()
+                .await?
+                .error_for_status()?
+                .text()
+                .await?;
+            let first = parse_choices(&body).into_iter().next();
+            first.map(|c| (c.id, c.name)).with_context(|| format!("stop {name:?} not found"))?
+        }
     };
-    let body = geocode(get("/v1/geocode"), name, lang).send().await?.error_for_status()?.text().await?;
-    let (id, stop) = parse_stop(&body).with_context(|| format!("stop {name:?} not found"))?;
-    let body = get("/v6/stoptimes")
+    let body = api(http, base, "/v6/stoptimes")
         .query(&[
             ("stopId", id.as_str()),
             ("time", &start.to_rfc3339()),
@@ -104,23 +118,87 @@ fn geocode(req: reqwest::RequestBuilder, name: &str, lang: &str) -> reqwest::Req
     req.query(&[("text", name), ("type", "STOP"), ("language", i18n::language(lang).code)])
 }
 
+/// Stops matching `text`, for the stop picker in the settings page.
+pub async fn search(http: &reqwest::Client, text: &str, lang: &str) -> Result<Vec<StopChoice>> {
+    let body =
+        geocode(api(http, API, "/v1/geocode"), text, lang).send().await?.error_for_status()?.text().await?;
+    Ok(parse_choices(&body))
+}
+
+/// The "stops" setting, `;`-separated: `Name | id` for a stop picked in the settings, or a plain
+/// name (older publications, hand edits) searched at print time. → (name, id).
+pub fn parse_stops(s: &str) -> Vec<(&str, Option<&str>)> {
+    s.split(';')
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .map(|e| match e.rsplit_once('|') {
+            Some((name, id)) if !id.trim().is_empty() => (name.trim(), Some(id.trim())),
+            _ => (e.trim_end_matches('|').trim(), None),
+        })
+        .collect()
+}
+
+/// One stop search result, with enough context to tell same-named stops apart.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct StopChoice {
+    pub id: String,
+    /// Without `;` and `|`, so it can be stored in the "stops" setting.
+    pub name: String,
+    /// The Transitous feed, the id's prefix (e.g. `de-DELFI`).
+    pub feed: String,
+    /// Town and region, or the coordinates when Transitous gives no areas.
+    pub place: String,
+}
+
+/// A `/v1/geocode` response (see `tests/fixtures/transitous-geocode.json`), best match first.
+pub fn parse_choices(json: &str) -> Vec<StopChoice> {
+    #[derive(Deserialize)]
+    struct Match {
+        id: String,
+        name: String,
+        lat: f64,
+        lon: f64,
+        #[serde(default)]
+        areas: Vec<Area>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Area {
+        name: String,
+        admin_level: f64,
+        #[serde(default)]
+        default: bool,
+    }
+    let list: Vec<Match> = serde_json::from_str(json).unwrap_or_default();
+    list.into_iter()
+        .map(|m| {
+            let mut place: Vec<&str> = vec![];
+            for a in m.areas.iter().filter(|a| a.default || a.admin_level == 4.0) {
+                if !place.contains(&a.name.as_str()) {
+                    place.push(&a.name);
+                }
+            }
+            place.reverse(); // town before region
+            StopChoice {
+                feed: m.id.split_once('_').map_or(m.id.as_str(), |(f, _)| f).to_string(),
+                name: m.name.replace([';', '|'], " ").split_whitespace().collect::<Vec<_>>().join(" "),
+                place: if place.is_empty() {
+                    format!("{:.4}, {:.4}", m.lat, m.lon)
+                } else {
+                    place.join(", ")
+                },
+                id: m.id,
+            }
+        })
+        .collect()
+}
+
 /// "07:00-09:00" → (07:00, 09:00).
 pub fn parse_window(s: &str) -> Result<(NaiveTime, NaiveTime)> {
     let bad = || format!("time window {s:?} must look like 07:00-09:00");
     let (a, b) = s.split_once('-').with_context(bad)?;
     let t = |x: &str| NaiveTime::parse_from_str(x.trim(), "%H:%M").with_context(bad);
     Ok((t(a)?, t(b)?))
-}
-
-/// First stop of a `/v1/geocode` response (see `tests/fixtures/transitous-geocode.json`): (id, name).
-pub fn parse_stop(json: &str) -> Option<(String, String)> {
-    #[derive(Deserialize)]
-    struct Match {
-        id: String,
-        name: String,
-    }
-    let list: Vec<Match> = serde_json::from_str(json).ok()?;
-    list.into_iter().next().map(|m| (m.id, m.name))
 }
 
 #[derive(Debug, PartialEq)]
@@ -311,10 +389,87 @@ mod tests {
     }
 
     #[test]
-    fn parses_first_stop() {
-        assert_eq!(parse_stop(GEOCODE), Some(("xx-feed_example:1000".into(), "Example Square".into())));
-        assert_eq!(parse_stop("[]"), None);
-        assert_eq!(parse_stop("{\"error\": 1}"), None);
+    fn parses_stop_choices_with_feed_and_place() {
+        let c = parse_choices(GEOCODE);
+        let short = |c: &StopChoice| (c.id.clone(), c.name.clone(), c.feed.clone(), c.place.clone());
+        assert_eq!(
+            c.iter().map(short).collect::<Vec<_>>(),
+            [
+                (
+                    "xx-feed_example:1000".into(),
+                    "Example Square".into(),
+                    "xx-feed".into(),
+                    "Springfield, North Province".into()
+                ),
+                (
+                    "xx-feed_example:1001".into(),
+                    "Example Square North".into(),
+                    "xx-feed".into(),
+                    "50.0100, 8.0000".into()
+                ),
+                (
+                    "yy-Springfield-City-Bus_16522".into(),
+                    "[SPRINGFIELD] Main St East 3".into(),
+                    "yy-Springfield-City-Bus".into(),
+                    "Capital Region".into()
+                ),
+            ]
+        );
+        assert!(parse_choices("[]").is_empty());
+        assert!(parse_choices("{\"error\": 1}").is_empty());
+    }
+
+    #[test]
+    fn stops_setting_holds_picked_ids_and_old_plain_names() {
+        assert_eq!(
+            parse_stops(" Main St | yy-Bus_16522 ;Example Square; ; Odd | ;A|B | xx-f_1"),
+            [
+                ("Main St", Some("yy-Bus_16522")),
+                ("Example Square", None),
+                ("Odd", None),
+                ("A|B", Some("xx-f_1")),
+            ]
+        );
+        assert!(parse_stops("  ").is_empty());
+    }
+
+    /// A local stand-in for Transitous: serves the fixtures and counts stop searches.
+    async fn fake_api() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let searches = std::sync::Arc::new(AtomicUsize::new(0));
+        let n = searches.clone();
+        let app = axum::Router::new()
+            .route(
+                "/v1/geocode",
+                axum::routing::get(move || async move {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    GEOCODE
+                }),
+            )
+            .route("/v6/stoptimes", axum::routing::get(|| async { STOPTIMES }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (base, searches)
+    }
+
+    #[tokio::test]
+    async fn picked_stop_is_fetched_by_id_and_plain_name_by_first_match() {
+        use std::sync::atomic::Ordering;
+        let (base, searches) = fake_api().await;
+        let http = reqwest::Client::new();
+        let start = Local.from_utc_datetime(&utc("2026-12-21T06:00:00Z").naive_utc());
+        let filter = Filter::new("", 30);
+        let picked = board(&http, &base, "Main St", Some("yy-Bus_16522"), start, 3600, &filter, "en");
+        let picked = picked.await.unwrap();
+        assert_eq!(picked.stop, "Main St", "the stored name is printed");
+        assert!(!picked.departures.is_empty());
+        assert_eq!(searches.load(Ordering::SeqCst), 0, "no stop search for a picked stop");
+
+        let old = board(&http, &base, "Example", None, start, 3600, &filter, "en").await.unwrap();
+        assert_eq!(old.stop, "Example Square", "a plain name still prints the first match");
+        assert_eq!(old.departures.len(), picked.departures.len());
+        assert_eq!(searches.load(Ordering::SeqCst), 1);
     }
 
     #[test]
