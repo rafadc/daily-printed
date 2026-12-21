@@ -86,6 +86,8 @@ pub struct Field {
     pub label: &'static str,
     pub kind: FieldKind,
     pub default: toml::Value,
+    /// The widget prints nothing until this is filled in; the make-up flags it on the block.
+    pub required: bool,
 }
 
 pub enum FieldKind {
@@ -105,7 +107,11 @@ impl Field {
         kind: FieldKind,
         default: impl Into<toml::Value>,
     ) -> Self {
-        Self { key, label, kind, default: default.into() }
+        Self { key, label, kind, default: default.into(), required: false }
+    }
+
+    pub fn required(self) -> Self {
+        Self { required: true, ..self }
     }
 
     /// Convert a submitted form value (None = absent, e.g. unchecked box) to a typed TOML value.
@@ -151,6 +157,15 @@ pub fn check(fields: &[Field], settings: &toml::Table) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// "Fill in: IMAP server" for the first required field left empty. Saving still works, so a new
+/// section can be added first and filled in after; the make-up shows this on its block.
+pub fn missing(fields: &[Field], settings: &toml::Table) -> Option<String> {
+    let f = fields.iter().find(|f| {
+        f.required && settings.get(f.key).and_then(|v| v.as_str()).is_none_or(|v| v.trim().is_empty())
+    })?;
+    Some(format!("Fill in: {}", f.label))
 }
 
 /// Section settings with every missing key filled from the field defaults.

@@ -29,7 +29,8 @@ impl Widget for Transport {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::new("title", "Section title", FieldKind::Text, "Departures"),
-            Field::new("stops", "Stop names, separated by ; (searched on Transitous)", FieldKind::Text, ""),
+            Field::new("stops", "Stop names, separated by ; (searched on Transitous)", FieldKind::Text, "")
+                .required(),
             Field::new("window", "Time window (HH:MM-HH:MM, local time)", FieldKind::Text, "07:00-09:00"),
             Field::new("lines", "Only these lines, comma separated (empty = all)", FieldKind::Text, ""),
             Field::new("max", "Max departures per stop", FieldKind::Number, 8),
