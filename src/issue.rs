@@ -85,8 +85,10 @@ async fn section(
         t => t,
     };
     let title = i18n::t(ctx.lang, title).to_string();
-    if let Err(e) = widgets::check(&w.fields(), &settings) {
-        return (done(title, Err(e)), None);
+    // Settings problems are shown in the settings page; paper only says the section isn't set up.
+    if let Some(e) = widgets::check(&w.fields(), &settings).err().or_else(|| w.setup(&settings)) {
+        eprintln!("section {}: {e}", w.id());
+        return (done(title, Err(i18n::t(ctx.lang, "not set up").into())), None);
     }
     let fetch = if w.id() == editorial::ID {
         editorial::write(&settings, ctx, page, issue).boxed()
@@ -168,7 +170,16 @@ mod tests {
         s.settings.insert("units".into(), "kelvin".into());
         let (bad_settings, digest) = section(&s, &ctx, 1, &[]).await; // fails before any network call
         assert!(digest.is_none());
-        assert!(bad_settings.body.as_ref().unwrap_err().contains("celsius, fahrenheit"));
+        // The fix belongs in the settings page; paper never carries setup instructions.
+        assert_eq!(bad_settings.body.as_ref().unwrap_err(), "not set up");
+        let mut github = Section::new("github", 1);
+        github.settings.insert("token".into(), "".into());
+        github.settings.insert("show_releases".into(), false.into());
+        let es = Ctx { lang: "es", ..ctx };
+        if std::env::var("DAILY_PRINTED_GITHUB_TOKEN").is_err() {
+            let (unset, _) = section(&github, &es, 1, &[]).await;
+            assert_eq!(unset.body.unwrap_err(), "sin configurar");
+        }
 
         let broken_typst = RenderedSection::new("Broken", Ok("#nope(".into()));
         let fine = RenderedSection::new("Fine", Ok("All good.".into()));

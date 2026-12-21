@@ -1,4 +1,4 @@
-use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_with, get_int, get_str, problem, text};
 use crate::i18n::t;
 use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
@@ -43,21 +43,25 @@ impl Widget for HomeAssistant {
         ]
     }
 
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        if let Some(e) = problem(base_url(get_str(s, "url"))) {
+            return Some(e);
+        }
+        match parse_entities(get_str(s, "entities")) {
+            Err(e) => Some(format!("{e:#}")),
+            Ok(es) if es.is_empty() && !low_battery(s) => {
+                Some("Add some entities or turn on the low battery list".into())
+            }
+            _ if token(s).is_empty() => Some(format!("Set a long-lived access token or {TOKEN_ENV}")),
+            _ => None,
+        }
+    }
+
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
         let base = base_url(get_str(s, "url"))?;
         let entities = parse_entities(get_str(s, "entities"))?;
-        let low_battery = s.get("low_battery").and_then(|v| v.as_bool()).unwrap_or(true);
-        if entities.is_empty() && !low_battery {
-            bail!("add some entities or turn on the low battery list");
-        }
-        // The stored value wins; the env var is the fallback (same as the LLM key).
-        let token = match get_str(s, "token").trim() {
-            "" => std::env::var(TOKEN_ENV).unwrap_or_default().trim().to_string(),
-            t => t.to_string(),
-        };
-        if token.is_empty() {
-            bail!("set a long-lived access token or {TOKEN_ENV}");
-        }
+        let low_battery = low_battery(s);
+        let token = token(s);
         let res = ctx
             .http
             .get(format!("{base}/api/states"))
@@ -72,6 +76,18 @@ impl Widget for HomeAssistant {
         let states = parse_states(&res.error_for_status()?.text().await?)?;
         let threshold = low_battery.then(|| get_int(s, "battery_threshold").clamp(1, 100) as f64);
         Ok(render(&rows(&entities, &states), &batteries(&states, threshold), ctx.room.columns(2), ctx.lang))
+    }
+}
+
+fn low_battery(s: &toml::Table) -> bool {
+    s.get("low_battery").and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+/// The stored value wins; the env var is the fallback (same as the LLM key).
+fn token(s: &toml::Table) -> String {
+    match get_str(s, "token").trim() {
+        "" => std::env::var(TOKEN_ENV).unwrap_or_default().trim().to_string(),
+        t => t.to_string(),
     }
 }
 

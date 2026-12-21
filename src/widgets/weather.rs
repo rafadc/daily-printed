@@ -29,6 +29,13 @@ impl Widget for Weather {
         ]
     }
 
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        let coords =
+            get_str(s, "latitude").parse::<f64>().is_ok() && get_str(s, "longitude").parse::<f64>().is_ok();
+        (!coords && get_str(s, "location").trim().is_empty())
+            .then(|| "Set a location name or latitude/longitude".into())
+    }
+
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
         let (lat, lon, place) =
             match (get_str(s, "latitude").parse::<f64>(), get_str(s, "longitude").parse::<f64>()) {

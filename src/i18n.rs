@@ -113,6 +113,7 @@ const ES: &[(&str, &str)] = &[
     ("Could not load: {}", "No se pudo cargar: {}"),
     ("the widget crashed", "el widget ha fallado"),
     ("timed out", "se agotó el tiempo de espera"),
+    ("not set up", "sin configurar"),
     // Default section titles
     ("Agenda", "Agenda"),
     ("Daily prompt", "Ejercicio del día"),
@@ -168,10 +169,8 @@ const ES: &[(&str, &str)] = &[
     ("pre-release", "versión preliminar"),
     ("{} of {}", "{} de {}"),
     ("Nothing here.", "Nada por aquí."),
-    (
-        "Add a GitHub token to see your pull requests and issues.",
-        "Añade un token de GitHub para ver tus pull requests e issues.",
-    ),
+    ("no new release · latest {}, {}", "sin versiones nuevas · última {}, {}"),
+    ("no releases yet", "aún sin versiones"),
     // Home Assistant
     ("Low battery", "Batería baja"),
     ("All batteries are fine.", "Todas las baterías están bien."),

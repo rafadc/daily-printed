@@ -28,7 +28,12 @@ impl Widget for GitHub {
     fn fields(&self) -> Vec<Field> {
         vec![
             Field::new("title", "Section title", FieldKind::Text, "GitHub"),
-            Field::new("token", "GitHub token (or DAILY_PRINTED_GITHUB_TOKEN)", FieldKind::Secret, ""),
+            Field::new(
+                "token",
+                "GitHub token (or DAILY_PRINTED_GITHUB_TOKEN); without one only watched repositories print",
+                FieldKind::Secret,
+                "",
+            ),
             Field::new("show_reviews", "Pull requests awaiting your review", FieldKind::Bool, true),
             Field::new("show_prs", "Your open pull requests with CI status", FieldKind::Bool, true),
             Field::new("show_issues", "Issues assigned to you", FieldKind::Bool, true),
@@ -39,25 +44,26 @@ impl Widget for GitHub {
         ]
     }
 
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        let repos = match parse_repos(get_str(s, "repos")) {
+            Ok(r) => r,
+            Err(e) => return Some(e.to_string()),
+        };
+        let releases_on = on(s, "show_releases") && !repos.is_empty();
+        (token(s).is_empty() && !releases_on)
+            .then(|| format!("Add a GitHub token (or set {TOKEN_ENV}) or some watched repositories"))
+    }
+
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
-        let on = |k: &str| s.get(k).and_then(|v| v.as_bool()).unwrap_or(true);
+        let on = |k: &str| on(s, k);
         let max = get_int(s, "max_items").clamp(1, 20);
         let repos = parse_repos(get_str(s, "repos"))?;
-        let token = match get_str(s, "token").trim() {
-            "" => std::env::var(TOKEN_ENV).unwrap_or_default().trim().to_string(),
-            t => t.to_string(),
-        };
-        let personal = on("show_reviews") || on("show_prs") || on("show_issues");
-        let releases_on = on("show_releases") && !repos.is_empty();
-        if token.is_empty() && !releases_on {
-            bail!("set a GitHub token in the settings or {TOKEN_ENV}, or watch some repositories");
-        }
+        let token = token(s);
+        // Without a token only the public releases can print; the settings page says so.
+        let personal = !token.is_empty() && (on("show_reviews") || on("show_prs") || on("show_issues"));
 
         let mut blocks = vec![];
-        let mut note = None;
-        if personal && token.is_empty() {
-            note = Some(t(ctx.lang, "Add a GitHub token to see your pull requests and issues."));
-        } else if personal {
+        if personal {
             let body = graphql(ctx.http, &token, max).await?;
             let me = parse_viewer(&body, ctx.lang)?;
             if on("show_reviews") {
@@ -70,13 +76,16 @@ impl Widget for GitHub {
                 blocks.push(me.issues);
             }
         }
-        if releases_on {
+        if on("show_releases") && !repos.is_empty() {
             let since = Utc::now() - chrono::Duration::days(get_int(s, "release_days").clamp(1, 90));
             let lists = futures::future::join_all(repos.iter().map(|r| releases(ctx.http, &token, r))).await;
-            let mut items = vec![];
+            let (mut items, mut new) = (vec![], 0);
             for (repo, list) in repos.iter().zip(lists) {
                 match list.and_then(|body| parse_releases(repo, &body, since, ctx.lang)) {
-                    Ok(rs) => items.extend(rs),
+                    Ok(rs) => {
+                        new += rs.iter().filter(|i| !i.reference.is_empty()).count();
+                        items.extend(rs)
+                    }
                     // One broken repo must not hide the others.
                     Err(e) => items.push(Item {
                         reference: repo.clone(),
@@ -88,12 +97,24 @@ impl Widget for GitHub {
                 }
             }
             items.sort_by_key(|i| std::cmp::Reverse(i.date));
-            blocks.push(Block { heading: "New releases", total: items.len() as i64, items });
+            blocks.push(Block { heading: "New releases", total: new as i64, items });
         }
         for b in &mut blocks {
             b.items.truncate(max as usize);
         }
-        Ok(render(&blocks, note, ctx.room.columns(2), ctx.lang))
+        Ok(render(&blocks, ctx.room.columns(2), ctx.lang))
+    }
+}
+
+fn on(s: &toml::Table, key: &str) -> bool {
+    s.get(key).and_then(|v| v.as_bool()).unwrap_or(true)
+}
+
+/// The stored token wins; the env var is the fallback.
+fn token(s: &toml::Table) -> String {
+    match get_str(s, "token").trim() {
+        "" => std::env::var(TOKEN_ENV).unwrap_or_default().trim().to_string(),
+        t => t.to_string(),
     }
 }
 
@@ -107,7 +128,8 @@ pub struct Block {
 
 #[derive(Debug, PartialEq)]
 pub struct Item {
-    /// `owner/repo#123` or `owner/repo`.
+    /// `owner/repo#123` or `owner/repo`; empty for a watched repository with no new release,
+    /// whose name is then the title.
     reference: String,
     title: String,
     meta: String,
@@ -316,6 +338,8 @@ fn date(s: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
 }
 
+/// The releases published since `since`, or else one line naming the repository and its latest
+/// release, so every watched repository shows up.
 fn parse_releases(repo: &str, body: &str, since: DateTime<Utc>, lang: &str) -> Result<Vec<Item>> {
     #[derive(Deserialize)]
     struct Release {
@@ -326,10 +350,32 @@ fn parse_releases(repo: &str, body: &str, since: DateTime<Utc>, lang: &str) -> R
         published_at: Option<String>,
     }
     let list: Vec<Release> = serde_json::from_str(body).context("unexpected GitHub response")?;
-    Ok(list
+    let mut published: Vec<_> = list
         .into_iter()
         .filter(|r| !r.draft)
         .filter_map(|r| Some((r.published_at.as_deref().and_then(date)?, r)))
+        .collect();
+    published.sort_by_key(|(d, _)| std::cmp::Reverse(*d));
+    if published.first().is_none_or(|(d, _)| *d < since) {
+        let latest = published.first();
+        let meta = match latest {
+            Some((d, r)) => tf(
+                lang,
+                "no new release · latest {}, {}",
+                &[&r.tag_name, &i18n::date(lang, d.naive_utc(), "%-d %b %Y")],
+            ),
+            None => t(lang, "no releases yet").into(),
+        };
+        return Ok(vec![Item {
+            reference: String::new(),
+            title: repo.to_string(),
+            meta,
+            alert: false,
+            date: latest.map(|(d, _)| *d),
+        }]);
+    }
+    Ok(published
+        .into_iter()
         .filter(|(d, _)| *d >= since)
         .map(|(date, r)| {
             let mut meta = format!("{} · {}", r.tag_name, i18n::date(lang, date.naive_utc(), "%-d %b"));
@@ -348,7 +394,7 @@ fn parse_releases(repo: &str, body: &str, since: DateTime<Utc>, lang: &str) -> R
 }
 
 /// One fitted list down `cols` columns: each block's heading rides on its first item.
-fn render(blocks: &[Block], note: Option<&str>, cols: usize, lang: &str) -> Output {
+fn render(blocks: &[Block], cols: usize, lang: &str) -> Output {
     let mut entries = vec![];
     for b in blocks {
         let count = if b.total > b.items.len() as i64 {
@@ -373,24 +419,31 @@ fn render(blocks: &[Block], note: Option<&str>, cols: usize, lang: &str) -> Outp
             } else {
                 format!("text(size: 7.5pt, fill: muted, {})", text(&i.meta))
             };
+            let reference = if i.reference.is_empty() {
+                String::new()
+            } else {
+                format!("text(size: 7.5pt, fill: muted, {}); linebreak();", text(&i.reference))
+            };
             entries.push(format!(
-                "block({{ set par(spacing: 0.35em); {} text(size: 7.5pt, fill: muted, {}); linebreak(); \
+                "block({{ set par(spacing: 0.35em); {} {reference} \
                  par(justify: false, text(weight: \"bold\", hyphenate: false, {})); {meta} }})",
                 if k == 0 { head.as_str() } else { "" },
-                text(&i.reference),
                 text(&i.title)
             ));
         }
-    }
-    if let Some(n) = note {
-        entries.push(format!("text(size: 7.5pt, fill: muted, style: \"italic\", {})", text(n)));
     }
     let typst = fit(&entries, cols, entries.len());
     let digest = blocks
         .iter()
         .map(|b| {
-            let items: Vec<String> =
-                b.items.iter().map(|i| format!("- {}: {} ({})", i.reference, i.title, i.meta)).collect();
+            let items: Vec<String> = b
+                .items
+                .iter()
+                .map(|i| match i.reference.as_str() {
+                    "" => format!("- {} ({})", i.title, i.meta),
+                    r => format!("- {r}: {} ({})", i.title, i.meta),
+                })
+                .collect();
             format!("{} ({}):\n{}", b.heading, b.total, items.join("\n"))
         })
         .collect::<Vec<_>>()
@@ -411,7 +464,7 @@ pub(crate) fn oversized(room: &crate::slot::Room) -> String {
         .into_iter()
         .map(|heading| Block { heading, total: 999, items: (0..60).map(item).collect() })
         .collect();
-    render(&blocks, Some(&super::long(60)), room.columns(2), "en").typst
+    render(&blocks, room.columns(2), "en").typst
 }
 
 #[cfg(test)]
@@ -462,6 +515,31 @@ mod tests {
                 ("v2.1.0-rc.1", "v2.1.0-rc.1 · 12 Dec · pre-release")
             ]
         );
+        assert!(rs.iter().all(|r| r.reference == "example-org/tool"));
+    }
+
+    #[test]
+    fn a_quiet_repo_still_shows_its_latest_release() {
+        let since = "2026-12-20T00:00:00Z".parse().unwrap();
+        let rs = parse_releases("example-org/tool", RELEASES, since, "en").unwrap();
+        assert_eq!(rs.len(), 1);
+        assert_eq!((rs[0].reference.as_str(), rs[0].title.as_str()), ("", "example-org/tool"));
+        assert_eq!(rs[0].meta, "no new release · latest v2.1.0, 18 Dec 2026");
+        let es = parse_releases("example-org/tool", RELEASES, since, "es").unwrap();
+        assert_eq!(es[0].meta, "sin versiones nuevas · última v2.1.0, 18 dic 2026");
+        let none = parse_releases("example-org/new", "[]", since, "en").unwrap();
+        assert_eq!(none[0].meta, "no releases yet");
+    }
+
+    #[test]
+    fn setup_needs_a_token_or_watched_repos() {
+        let table = |t: &str| t.parse::<toml::Table>().unwrap();
+        if std::env::var(TOKEN_ENV).is_err() {
+            assert!(GitHub.setup(&table("")).unwrap().contains("token"));
+        }
+        // Without a token, watched repositories are enough: the rest is left out, without a note.
+        assert_eq!(GitHub.setup(&table(r#"repos = "example-org/tool""#)), None);
+        assert!(GitHub.setup(&table(r#"repos = "nope""#)).unwrap().contains("owner/name"));
     }
 
     #[test]
@@ -480,23 +558,49 @@ mod tests {
     fn renders_blocks_in_two_columns_with_escaped_text() {
         let mut v = parse_viewer(VIEWER, "en").unwrap();
         v.mine.items.truncate(2);
-        let out = render(&[v.reviews, v.mine], Some("note"), 2, "en");
+        let out = render(&[v.reviews, v.mine], 2, "en");
         assert!(out.typst.starts_with("#fit(") && out.typst.contains("cols: 2"));
         assert!(out.typst.contains(r#""2 of 3""#), "{}", out.typst);
         assert!(out.typst.contains(r#"fill: accent, "CI failing""#));
         assert!(out.typst.contains(r#"Fix \"quotes\" #and *markup*"#));
         assert!(out.digest.contains("example-org/widgets#42"));
-        let empty = render(&[Block { heading: "New releases", total: 0, items: vec![] }], None, 2, "en");
+        let empty = render(&[Block { heading: "Assigned issues", total: 0, items: vec![] }], 2, "en");
         assert!(empty.typst.contains("Nothing here."));
-        let es = render(&[Block { heading: "New releases", total: 0, items: vec![] }], None, 2, "es");
-        assert!(es.typst.contains("\"Nuevas versiones\"") && es.typst.contains("Nada por aquí."));
+        let since = "2026-12-20T00:00:00Z".parse().unwrap();
+        let quiet = parse_releases("example-org/tool", RELEASES, since, "es").unwrap();
+        let es = render(&[Block { heading: "New releases", total: 0, items: quiet }], 2, "es");
+        assert!(es.typst.contains("\"Nuevas versiones\"") && es.typst.contains("\"example-org/tool\""));
+        assert!(!es.typst.contains("Nada por aquí.") && !es.typst.contains("token"), "{}", es.typst);
         let v = parse_viewer(VIEWER, "es").unwrap();
         assert_eq!(v.reviews.items[1].meta, "de bob-example · borrador");
         assert_eq!(v.issues.items[0].meta, "actualizada el 17 dic");
         // Both snippets must compile as Typst.
-        for body in [out.typst, empty.typst] {
+        for body in [out.typst, empty.typst, es.typst] {
             let ed = crate::render::sample(&body, Slot::PAGE);
             crate::render::pdf(crate::render::source(&ed)).unwrap();
         }
+    }
+
+    /// Writes the section of `docs/widgets/github.png` (made-up data) to `$DOCS_SAMPLE_PDF`.
+    #[test]
+    #[ignore]
+    fn docs_screenshot() {
+        let mut v = parse_viewer(VIEWER, "en").unwrap();
+        v.mine.items.truncate(3);
+        let since = "2026-12-15T00:00:00Z".parse().unwrap();
+        let mut releases = parse_releases("example-org/tool", RELEASES, since, "en").unwrap();
+        releases.extend(
+            parse_releases("other-org/parser", RELEASES, "2026-12-20T00:00:00Z".parse().unwrap(), "en")
+                .unwrap(),
+        );
+        let new = Block { heading: "New releases", total: 1, items: releases };
+        let slot = Slot::new(Size::Third, Width::Full);
+        let room = crate::slot::Room::new(slot, 1);
+        let body = render(&[v.reviews, v.mine, v.issues, new], room.columns(2), "en").typst;
+        let mut ed = crate::render::sample(&body, slot);
+        ed.pages[0][0].title = "GitHub".into();
+        (ed.title, ed.date, ed.color) = ("The Daily Printed".into(), "Monday, 21 December 2026".into(), true);
+        let pdf = crate::render::issue_pdf(&mut ed).unwrap();
+        std::fs::write(std::env::var("DOCS_SAMPLE_PDF").expect("set DOCS_SAMPLE_PDF"), pdf).unwrap();
     }
 }

@@ -51,24 +51,30 @@ impl Widget for Tasks {
         ]
     }
 
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        token(s).is_empty().then(|| format!("Set a Todoist API token or {TOKEN_ENV}"))
+    }
+
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
-        let token = match get_str(s, "token").trim() {
-            "" => std::env::var(TOKEN_ENV).unwrap_or_default(),
-            t => t.to_string(),
-        };
-        if token.trim().is_empty() {
-            bail!("set a Todoist API token in the settings or {TOKEN_ENV}");
-        }
+        let token = token(s);
         let filter = match get_str(s, "filter").trim() {
             "" => "today | overdue",
             f => f,
         };
         let with_projects = s.get("projects").and_then(|v| v.as_bool()).unwrap_or(true);
-        let source = Todoist { token: token.trim().to_string() };
+        let source = Todoist { token };
         let mut tasks = source.tasks(ctx.http, filter, with_projects).await?;
         sort(&mut tasks);
         let max = get_int(s, "max").clamp(1, 50) as usize;
         Ok(render(&tasks, max, ctx.room.columns(2), chrono::Local::now().date_naive(), ctx.lang))
+    }
+}
+
+/// The stored value wins; the env var is the fallback.
+fn token(s: &toml::Table) -> String {
+    match get_str(s, "token").trim() {
+        "" => std::env::var(TOKEN_ENV).unwrap_or_default().trim().to_string(),
+        t => t.to_string(),
     }
 }
 

@@ -608,6 +608,7 @@ fn settings_html(
                 widgets::check(&fields, &sec.settings)
                     .err()
                     .or_else(|| widgets::missing(&fields, &sec.settings))
+                    .or_else(|| w.setup(&widgets::with_defaults(&fields, &sec.settings)))
             }
         };
         if let Some(e) = e {
@@ -1310,7 +1311,18 @@ mod tests {
             ],
             ..Default::default()
         };
+        let set = |s: &mut Section, k: &str, v: &str| s.settings.insert(k.into(), v.into());
+        set(&mut cfg.sections[1], "url", "http://homeassistant.local:8123");
+        set(&mut cfg.sections[1], "token", "x");
+        set(&mut cfg.sections[2], "stops", "Springfield Central");
         let html = settings_html("x", &cfg, Ok(vec![]), Notice::default(), false);
+        assert!(!html.contains("blk err"), "{html}");
+        // What a section still needs is said on its block, never in the printed issue.
+        let mut unset = cfg.clone();
+        unset.sections[1].settings.insert("low_battery".into(), false.into());
+        let unset = settings_html("x", &unset, Ok(vec![]), Notice::default(), false);
+        assert!(unset.contains("<a class=\"blk err\" href=#s1"), "{unset}");
+        assert!(unset.contains("Add some entities or turn on the low battery list"), "{unset}");
         // Half full width, then two quarter columns side by side; a quarter of page 1 is left.
         assert!(html.contains("data-s=0 style=\"grid-row:2/span 6;grid-column:1/3\""), "{html}");
         assert!(html.contains("data-s=1 style=\"grid-row:8/span 3;grid-column:1\""), "{html}");
@@ -1329,6 +1341,7 @@ mod tests {
             ("s1_page", "1"),
             ("s1_width", "full"),
             ("s2_page", "1"),
+            ("s2_f_stops", "Springfield Central"),
         ]
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))

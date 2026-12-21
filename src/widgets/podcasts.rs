@@ -3,7 +3,7 @@
 
 use super::hackernews::truncate;
 use super::rss::ago;
-use super::{Ctx, Field, FieldKind, Output, Widget, fit, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit, get_int, get_str, problem, text};
 use crate::i18n::{self, tf};
 use crate::llm::Llm;
 use crate::slot::{Size, Slot, Width};
@@ -43,6 +43,10 @@ impl Widget for Podcasts {
             Field::new("max_age", "Only items from the last N hours", FieldKind::Number, 24),
             Field::new("count", "Maximum number of items", FieldKind::Number, 6),
         ]
+    }
+
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        problem(feed_urls(get_str(s, "feeds")))
     }
 
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {

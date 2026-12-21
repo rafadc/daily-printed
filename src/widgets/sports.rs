@@ -1,4 +1,4 @@
-use super::{Ctx, Field, FieldKind, Output, Widget, fit_n, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit_n, get_str, problem, text};
 use crate::i18n::{self, t, tf};
 use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
@@ -56,13 +56,14 @@ impl Widget for Sports {
         ]
     }
 
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        problem(Tz::parse(get_str(s, "timezone")))
+            .or_else(|| teams(s).is_empty().then(|| "Add at least one team".into()))
+    }
+
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
         let tz = Tz::parse(get_str(s, "timezone"))?;
-        let names: Vec<&str> =
-            get_str(s, "teams").split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
-        if names.is_empty() {
-            bail!("add at least one team");
-        }
+        let names = teams(s);
         let key = api_key(get_str(s, "api_key"), std::env::var(KEY_ENV).ok());
         let api = Api { http: ctx.http, base: format!("{API}/{key}") };
 
@@ -102,6 +103,10 @@ fn api_key(stored: &str, env: Option<String>) -> String {
 pub enum Tz {
     Local,
     Fixed(FixedOffset),
+}
+
+fn teams(s: &toml::Table) -> Vec<&str> {
+    get_str(s, "teams").split(',').map(str::trim).filter(|t| !t.is_empty()).collect()
 }
 
 impl Tz {

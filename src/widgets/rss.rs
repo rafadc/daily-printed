@@ -1,5 +1,5 @@
 use super::hackernews::truncate;
-use super::{Ctx, Field, FieldKind, Output, Widget, fit, get_int, get_str, text};
+use super::{Ctx, Field, FieldKind, Output, Widget, fit, get_int, get_str, problem, text};
 use crate::i18n::{self, tf};
 use crate::slot::{Size, Slot, Width};
 use anyhow::{Context, Result, bail};
@@ -38,6 +38,10 @@ impl Widget for Rss {
             Field::new("max_age", "Max age in hours (0 = any)", FieldKind::Number, 48),
             Field::new("summaries", "Show summaries", FieldKind::Bool, true),
         ]
+    }
+
+    fn setup(&self, s: &toml::Table) -> Option<String> {
+        problem(feed_urls(get_str(s, "feeds")))
     }
 
     async fn fetch(&self, s: &toml::Table, ctx: &Ctx<'_>) -> Result<Output> {
