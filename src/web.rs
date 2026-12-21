@@ -237,13 +237,7 @@ async fn add_section(
     let want = w.slot();
     let Some(fits) = fitting_slot(&cfg, page, want) else {
         let free = slot::PAGE.saturating_sub(cfg.page_use()[page as usize - 1]);
-        return fail(format!(
-            "Not enough free space on page {page}: {} needs {} and the page has {} free. \
-             Make a section smaller, move one to another page or add a page.",
-            w.name(),
-            crate::config::twelfths(Size::Quarter.twelfths()),
-            crate::config::twelfths(free)
-        ));
+        return fail(no_room(page, w.name(), Size::Quarter.twelfths(), free));
     };
     let settings = w.fields().into_iter().map(|fl| (fl.key.to_string(), fl.default)).collect();
     cfg.sections.push(Section {
@@ -265,6 +259,16 @@ async fn add_section(
         );
     }
     Redirect::to(&format!("/p/{slug}?msg={}#s{}", urlencode(&msg), cfg.sections.len() - 1)).into_response()
+}
+
+/// Why a section can't go on `page`: it `needs` twelfths and the page has `free`.
+fn no_room(page: u32, name: &str, needs: u32, free: u32) -> String {
+    format!(
+        "Not enough free space on page {page}: {name} needs {} and the page has {} free. \
+         Make a section smaller, move one to another page or add a page.",
+        crate::config::twelfths(needs),
+        crate::config::twelfths(free)
+    )
 }
 
 /// The widget's own slot if it fits on `page`, else the largest one that does (its own width first),
@@ -311,7 +315,11 @@ async fn save(State(st): St, Path(slug): Path<String>, Form(f): Form<Vec<(String
             Ok(x) => x,
             Err(r) => return r,
         };
-        let (cfg, errors) = from_form(&f, &old);
+        let (cfg, errors, refused) = from_form(&f, &old);
+        if let Some(m) = refused {
+            return Redirect::to(&format!("/p/{slug}?err={}", urlencode(&format!("Not saved. {m}"))))
+                .into_response();
+        }
         if !errors.is_empty() {
             // Re-show the stored publication: field names are indices into it, and nothing was saved.
             let err = "Not saved: fix the fields marked below.".to_string();
@@ -344,9 +352,13 @@ async fn save(State(st): St, Path(slug): Path<String>, Form(f): Form<Vec<(String
     }
 }
 
-/// The submitted config plus validation errors keyed by form field name. If there are any
-/// errors the config must not be saved.
-fn from_form(f: &HashMap<String, String>, old: &Publication) -> (Publication, HashMap<String, String>) {
+/// The submitted config, validation errors keyed by form field name, and why a section moved to
+/// another page (by drag-and-drop or "Move to page") doesn't fit there. If there are errors or
+/// a refused move the config must not be saved.
+fn from_form(
+    f: &HashMap<String, String>,
+    old: &Publication,
+) -> (Publication, HashMap<String, String>, Option<String>) {
     let mut errors = HashMap::new();
     let s = |k: &str| f.get(k).map(|v| v.trim().to_string()).unwrap_or_default();
     let on = |k: &str| f.contains_key(k);
@@ -404,11 +416,30 @@ fn from_form(f: &HashMap<String, String>, old: &Publication) -> (Publication, Ha
             }
         }
         let order: f64 = s(&p("order")).parse().unwrap_or(i as f64 + 1.0);
-        sections.push((order, sec));
+        sections.push((order, old_section.page, sec));
     }
     sections.sort_by(|a, b| a.0.total_cmp(&b.0)); // stable: ties keep current order
-    cfg.sections = sections.into_iter().map(|(_, s)| s).collect();
-    (cfg, errors)
+    let from: Vec<u32> = sections.iter().map(|x| x.1).collect();
+    cfg.sections = sections.into_iter().map(|(_, _, s)| s).collect();
+    // A section that changed page must fit on its new one, like a section being added.
+    let pages = cfg.pages.max(1);
+    let plans = cfg.plan();
+    let refused = cfg.sections.iter().zip(from).enumerate().find_map(|(k, (sec, from))| {
+        let page = sec.page.clamp(1, pages);
+        if page == from.clamp(1, pages) || plans[page as usize - 1].1 <= slot::PAGE {
+            return None;
+        }
+        let others: Vec<Slot> = cfg
+            .sections
+            .iter()
+            .enumerate()
+            .filter(|&(j, s)| j != k && s.page.clamp(1, pages) == page)
+            .map(|(_, s)| s.slot())
+            .collect();
+        let free = slot::PAGE.saturating_sub(slot::plan(&others).1);
+        Some(no_room(page, &block_text(sec).0, sec.slot().size.twelfths(), free))
+    });
+    (cfg, errors, refused)
 }
 
 /// New value of a secret input: blank keeps `stored`, the `{name}_clear` box empties it.
@@ -562,6 +593,7 @@ fn settings_html(
 
     // Per section: (index into cfg.sections, error shown on its block).
     let layout = cfg.layout();
+    let plans = cfg.plan();
     let mut blocks_err: HashMap<usize, String> = HashMap::new();
     for (i, sec) in cfg.sections.iter().enumerate() {
         let prefix = format!("s{i}_");
@@ -581,33 +613,42 @@ fn settings_html(
             blocks_err.insert(i, e);
         }
     }
-    for (pi, page) in layout.iter().enumerate() {
-        let n = pi + 1;
+    for (pi, (page, (places, used))) in layout.iter().zip(&plans).enumerate() {
+        let (n, used) = (pi + 1, *used);
         let side = match (cfg.printer.duplex, n % 2) {
             (false, _) => String::new(),
             (true, 1) => "front".into(),
             (true, _) => format!("back of {}", n - 1),
         };
-        // Drawn to scale: the head takes its real share of the page, and the page's twelve
-        // twelfths (more when over-full) share the rest.
-        let slots: Vec<Slot> = page.iter().map(|s| s.slot()).collect();
-        let (places, used) = slot::plan(&slots);
+        // Drawn to scale from the same plan as the fill below and the over-full banner: the head
+        // takes its real share of the page and each twelfth is one grid row. An over-full sheet
+        // grows taller instead of squeezing its rows, and what spills past the page is hatched.
         let rows = used.max(slot::PAGE);
         let head = if n == 1 { geometry::MASTHEAD } else { geometry::RUNNING_HEAD };
         let head_fr = head / (geometry::body(n) / f64::from(slot::PAGE));
         let over = used > slot::PAGE;
+        let tall = (head_fr + f64::from(rows)) / (head_fr + f64::from(slot::PAGE));
         let _ = write!(
             h,
             "<div class=pg id=p{n}><div class=\"lbl mono\"><span>Page {n}</span><span>{side}</span></div>\
-             <div class=\"sheet{}\" data-page={n} style=\"grid-template-rows:{head_fr:.2}fr repeat({rows},1fr)\">",
-            if over { " over" } else { "" }
+             <div class=\"sheet{}\" data-page={n} style=\"grid-template-rows:{head_fr:.2}fr repeat({rows},1fr);aspect-ratio:210/{:.0}\">",
+            if over { " over" } else { "" },
+            297.0 * tall
         );
+        if over {
+            let _ = write!(
+                h,
+                "<div class=spill style=\"grid-row:{}/span {}\"></div>",
+                slot::PAGE + 2,
+                used - slot::PAGE
+            );
+        }
         if n == 1 {
             let _ = write!(h, "<div class=mast>{}</div>", esc(&cfg.title));
         } else {
             let _ = write!(h, "<div class=rhead>{}</div>", esc(&cfg.title));
         }
-        for (sec, p) in page.iter().zip(&places) {
+        for (sec, p) in page.iter().zip(places) {
             let i = index_of(cfg, sec);
             let (head, sub) = block_text(sec);
             let (class, sub) = match blocks_err.get(&i) {
@@ -971,16 +1012,18 @@ fn section_fields(
     }
 }
 
-/// Optional: drag blocks between and within pages. It only sets the same "Move to page" and
-/// "Position" inputs the editor shows; nothing is saved until Save, which draws them to scale again.
+/// Optional: drag blocks between and within pages. A drop only sets the same "Move to page" and
+/// "Position" inputs the editor shows and saves, so the server draws the result with
+/// [`Publication::plan`], exactly as if those inputs had been changed by hand. The script never
+/// draws or measures anything itself.
 const SCRIPT: &str = r#"<script>
 const q=(s,r=document)=>r.querySelector(s),qa=(s,r=document)=>r.querySelectorAll(s);
-function renumber(){qa('.blk').forEach((b,n)=>{const o=q(`[name=s${b.dataset.s}_order]`);if(o)o.value=n+1});document.body.classList.add('dirty')}
-function place(b,sheet,before){b.removeAttribute('style');sheet.insertBefore(b,before&&before!==b?before:null);const r=q(`[name=s${b.dataset.s}_page][value="${sheet.dataset.page}"]`);if(r)r.checked=true;renumber()}
 qa('.blk').forEach(b=>{b.draggable=true;b.addEventListener('dragstart',e=>e.dataTransfer.setData('text/x-block',b.dataset.s))});
 qa('.sheet').forEach(s=>{s.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('text/x-block'))e.preventDefault()});
- s.addEventListener('drop',e=>{const b=q(`.blk[data-s="${e.dataTransfer.getData('text/x-block')}"]`);if(!b)return;e.preventDefault();place(b,s,e.target.closest('.blk'))})});
-qa('.pos input[name$=_page]').forEach(r=>r.addEventListener('change',()=>{const i=r.name.slice(1,-5);place(q(`.blk[data-s="${i}"]`),q(`.sheet[data-page="${r.value}"]`))}));
+ s.addEventListener('drop',e=>{const b=q(`.blk[data-s="${e.dataTransfer.getData('text/x-block')}"]`),before=e.target.closest('.blk');if(!b||before===b)return;e.preventDefault();
+  const all=[...qa('.blk')].filter(x=>x!==b);all.splice(before?all.indexOf(before):all.length,0,b);all.forEach((x,n)=>{q(`[name=s${x.dataset.s}_order]`).value=n+1});
+  q(`[name=s${b.dataset.s}_page][value="${s.dataset.page}"]`).checked=true;
+  q('#main').requestSubmit(q('button[form=main][value=save]'))})});
 </script>"#;
 
 static NEWSREADER: &[u8] = include_bytes!("../assets/fonts/newsreader.woff2");
@@ -1024,7 +1067,6 @@ header .sp{flex:1}
 header .pv{order:1}header .k{order:2}
 .btn{font-family:var(--mono);font-size:13px;border:1.5px solid var(--ink);background:#fff;color:var(--ink);padding:8px 14px;cursor:pointer;border-radius:0}
 .btn.k{background:var(--ink);color:#fff}
-.dirty header .k::after{content:" *"}
 .note{margin:12px 40px 0;padding:8px 12px;border:1px solid var(--blue2);font-size:15px}
 .msg{border-color:#7a9}.errbox{border-color:var(--red);color:var(--red);font-weight:600}
 main{display:grid;grid-template-columns:1fr 400px;min-height:calc(100vh - 70px)}
@@ -1038,6 +1080,7 @@ main{display:grid;grid-template-columns:1fr 400px;min-height:calc(100vh - 70px)}
 .mast{text-align:center;font-size:17px;padding-bottom:3px;overflow-wrap:anywhere;align-self:end}
 .rhead{font-size:10px;border-bottom-width:1px;border-bottom-style:solid;white-space:nowrap;text-overflow:ellipsis}
 .sheet.over{border:1.5px solid var(--red)}
+.spill{grid-column:1/3;margin:0 -9px -10px;background:repeating-linear-gradient(135deg,transparent 0 5px,#f6d5cf 5px 7px);border-top:1.5px dashed var(--red)}
 .foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;color:var(--grey)}
 .foot .err{color:var(--red)}
 .foot .slot{white-space:nowrap}
@@ -1178,7 +1221,7 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
-        let (cfg, errors) = from_form(&f, &old);
+        let (cfg, errors, _) = from_form(&f, &old);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(cfg.title, "My Paper");
         assert_eq!(cfg.language, "es");
@@ -1226,7 +1269,7 @@ mod tests {
         .into_iter()
         .map(|(k, v)| (k.into(), v.into()))
         .collect();
-        let (new, errors) = from_form(&f, &cfg);
+        let (new, errors, _) = from_form(&f, &cfg);
         assert!(errors.is_empty());
         assert_eq!(new.sections[0].size, Some(Size::Full));
         assert_eq!(new.sections[1].slot(), Slot::new(Size::Quarter, Width::Full));
@@ -1266,7 +1309,7 @@ mod tests {
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect()
         };
-        let (cfg, errors) = from_form(&form("en"), &old);
+        let (cfg, errors, _) = from_form(&form("en"), &old);
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(cfg.language, "en");
         assert!(!cfg.sections[0].settings.contains_key("language"));
@@ -1277,7 +1320,7 @@ mod tests {
     fn blank_api_key_keeps_stored_one() {
         let mut old = Publication::default();
         old.llm.api_key = "sk-secret".into();
-        let (cfg, _) = from_form(&HashMap::new(), &old);
+        let (cfg, _, _) = from_form(&HashMap::new(), &old);
         assert_eq!(cfg.llm.api_key, "sk-secret");
         let html = settings_html("x", &old, Ok(vec![]), Notice::default(), false);
         assert!(!html.contains("sk-secret"));
@@ -1298,7 +1341,7 @@ mod tests {
         // The LLM key goes through the same helpers.
         let mut old = Publication::default();
         old.llm.api_key = "sk-secret".into();
-        let (cfg, _) = from_form(&form(&[("llm_api_key_clear", "on")]), &old);
+        let (cfg, _, _) = from_form(&form(&[("llm_api_key_clear", "on")]), &old);
         assert_eq!(cfg.llm.api_key, "");
     }
 
@@ -1321,6 +1364,150 @@ mod tests {
         assert!(html.contains("<a class=\"blk err\" href=#s0"), "{html}");
         assert!(html.contains("<div class=\"ed open\" id=s0>"), "{html}");
         assert_eq!(Publication::load(&config::dir(dir.path(), &slug).unwrap()).unwrap(), old);
+    }
+
+    /// The owner's two pages: editor and weather side by side plus Hacker News on page 1,
+    /// puzzles and on-this-day side by side on page 2.
+    fn two_pages() -> Publication {
+        let s =
+            |w, page, size, width| Section { size: Some(size), width: Some(width), ..Section::new(w, page) };
+        Publication {
+            pages: 2,
+            sections: vec![
+                s("editorial", 1, Size::Third, Width::Half),
+                s("weather", 1, Size::Third, Width::Half),
+                s("hackernews", 1, Size::Half, Width::Full),
+                s("puzzles", 2, Size::Half, Width::Half),
+                s("onthisday", 2, Size::Third, Width::Half),
+            ],
+            ..Default::default()
+        }
+    }
+
+    /// What the make-up posts on Save: every block's page, size, width and position as drawn.
+    fn posted(cfg: &Publication) -> Vec<(String, String)> {
+        let mut f = vec![("title".to_string(), "X".to_string()), ("pages".into(), cfg.pages.to_string())];
+        for (i, sec) in cfg.sections.iter().enumerate() {
+            f.push((format!("s{i}_page"), sec.page.to_string()));
+            f.push((format!("s{i}_size"), sec.slot().size.name().into()));
+            f.push((format!("s{i}_width"), sec.slot().width.name().into()));
+            f.push((format!("s{i}_order"), (i + 1).to_string()));
+        }
+        f
+    }
+
+    fn set(f: &mut [(String, String)], key: &str, v: &str) {
+        f.iter_mut().find(|(k, _)| k == key).unwrap().1 = v.into();
+    }
+
+    #[test]
+    fn a_drop_keeps_the_slot_and_saves_like_move_to_page() {
+        let old = two_pages();
+        // Drop Hacker News on page 2 before Puzzles: the script sets its page radio and renumbers
+        // every block in the order they are drawn.
+        let mut dropped = posted(&old);
+        set(&mut dropped, "s2_page", "2");
+        for (i, n) in [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)] {
+            set(&mut dropped, &format!("s{i}_order"), &n.to_string());
+        }
+        // The same move with the "Move to page" radio alone, positions untouched.
+        let mut by_hand = posted(&old);
+        set(&mut by_hand, "s2_page", "2");
+        let (a, errors, refused) = from_form(&dropped.into_iter().collect(), &old);
+        assert!(errors.is_empty() && refused.is_none(), "{errors:?} {refused:?}");
+        let (b, _, _) = from_form(&by_hand.into_iter().collect(), &old);
+        assert_eq!(a, b);
+        assert_eq!(a.sections[2].page, 2);
+        for (new, old) in a.sections.iter().zip(&old.sections) {
+            assert_eq!(
+                (new.widget.as_str(), new.size, new.width),
+                (old.widget.as_str(), old.size, old.width)
+            );
+        }
+        let draw = |c: &Publication| settings_html("x", c, Ok(vec![]), Notice::default(), false);
+        assert_eq!(draw(&a), draw(&b));
+        assert_eq!(a.page_use(), [4, 12]);
+
+        // Dropped after the others instead: last on page 2, still the same slot.
+        let mut last = posted(&old);
+        set(&mut last, "s2_page", "2");
+        for (i, n) in [(0, 1), (1, 2), (3, 3), (4, 4), (2, 5)] {
+            set(&mut last, &format!("s{i}_order"), &n.to_string());
+        }
+        let (c, _, _) = from_form(&last.into_iter().collect(), &old);
+        assert_eq!(
+            c.layout()[1].iter().map(|s| s.widget.as_str()).collect::<Vec<_>>(),
+            ["puzzles", "onthisday", "hackernews"]
+        );
+        assert_eq!(c.sections[4].slot(), Slot::new(Size::Half, Width::Full));
+    }
+
+    #[tokio::test]
+    async fn a_move_onto_a_page_without_room_is_refused_like_adding() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = two_pages();
+        let slug = config::create(dir.path(), &old).unwrap();
+        let st = Arc::new(AppState { data_dir: dir.path().into(), dry_run: true, lock: Default::default() });
+        // Puzzles (half, one column) onto page 1, which has a third side by side and a half below.
+        let mut f = posted(&old);
+        set(&mut f, "s3_page", "1");
+        f.push(("s0_f_title".into(), "Changed".into()));
+        f.push(("then".into(), "save".into()));
+        let res = save(State(st.clone()), Path(slug.clone()), Form(f)).await;
+        let to = res.headers()[header::LOCATION].to_str().unwrap().to_string();
+        let msg = "Not saved. Not enough free space on page 1: Puzzles needs half and the page has 2/12 of a page free. \
+                   Make a section smaller, move one to another page or add a page.";
+        assert_eq!(to, format!("/p/{slug}?err={}", urlencode(msg)));
+        assert_eq!(Publication::load(&config::dir(dir.path(), &slug).unwrap()).unwrap(), old);
+
+        // Within its page, or onto a page with room, a block moves and keeps its slot.
+        let mut f = posted(&old);
+        set(&mut f, "s4_order", "0");
+        set(&mut f, "s2_page", "2");
+        set(&mut f, "s2_order", "10");
+        f.push(("then".into(), "save".into()));
+        let res = save(State(st), Path(slug.clone()), Form(f)).await;
+        assert_eq!(res.headers()[header::LOCATION], format!("/p/{slug}?msg=Saved").as_str());
+        let new = Publication::load(&config::dir(dir.path(), &slug).unwrap()).unwrap();
+        let p2: Vec<_> = new.layout()[1].iter().map(|s| (s.widget.as_str(), s.slot())).collect();
+        assert_eq!(
+            p2,
+            [
+                ("onthisday", Slot::new(Size::Third, Width::Half)),
+                ("puzzles", Slot::new(Size::Half, Width::Half)),
+                ("hackernews", Slot::new(Size::Half, Width::Full)),
+            ]
+        );
+    }
+
+    #[test]
+    fn make_up_heights_and_fill_text_come_from_the_plan() {
+        let mut cfg = two_pages();
+        for over in [false, true] {
+            // Puzzles on page 1 over-fills it by a third.
+            cfg.sections[3].page = if over { 1 } else { 2 };
+            let html = settings_html("x", &cfg, Ok(vec![]), Notice::default(), false);
+            for (n, (places, used)) in cfg.plan().iter().enumerate() {
+                let rows = used.max(&slot::PAGE);
+                assert!(html.contains(&format!("data-page={} style=\"grid-template-rows:", n + 1)), "{html}");
+                assert!(html.contains(&format!("repeat({rows},1fr)")), "{html}");
+                // Each block spans exactly its slot's twelfths, one grid row per twelfth.
+                for p in places {
+                    let span = format!("style=\"grid-row:{}/span {};", p.top + 2, p.slot.size.twelfths());
+                    assert!(html.contains(&span), "{span} in {html}");
+                }
+                let fill = match *used {
+                    u if u > slot::PAGE => format!("Over-full by {}", config::twelfths(u - slot::PAGE)),
+                    u if u == slot::PAGE => "Full".into(),
+                    u => format!("Free: {}", config::twelfths(slot::PAGE - u)),
+                };
+                assert!(html.contains(&fill), "{fill} in {html}");
+            }
+            // An over-full sheet grows by the rows it spills, so a twelfth keeps its height, and
+            // the spill past the page is drawn.
+            assert_eq!(html.contains("<div class=spill style=\"grid-row:14/span 4\">"), over, "{html}");
+            assert_eq!(html.contains("repeat(16,1fr);aspect-ratio:210/"), over);
+        }
     }
 
     async fn status(password: Option<&str>, auth: Option<&str>) -> StatusCode {
