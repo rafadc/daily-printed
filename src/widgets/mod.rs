@@ -14,6 +14,7 @@ pub mod homeassistant;
 pub mod markets;
 pub mod onthisday;
 pub mod podcasts;
+pub mod prompt;
 pub mod puzzles;
 pub mod rss;
 pub mod sports;
@@ -39,6 +40,7 @@ pub fn registry() -> Vec<Box<dyn Widget>> {
         Box::new(podcasts::Podcasts),
         Box::new(sports::Sports),
         Box::new(transport::Transport),
+        Box::new(prompt::Prompt),
     ]
 }
 
@@ -92,6 +94,8 @@ pub struct Field {
 
 pub enum FieldKind {
     Text,
+    /// Text with one entry per line: a text area in the settings form.
+    Lines,
     Number,
     Bool,
     Select(&'static [&'static str]),
@@ -138,7 +142,7 @@ pub fn check(fields: &[Field], settings: &toml::Table) -> Result<(), String> {
     for f in fields {
         let Some(v) = settings.get(f.key) else { continue };
         let ok = match f.kind {
-            FieldKind::Text | FieldKind::Secret => v.is_str(),
+            FieldKind::Text | FieldKind::Lines | FieldKind::Secret => v.is_str(),
             FieldKind::Number => v.is_integer(),
             FieldKind::Bool => v.is_bool(),
             FieldKind::Select(opts) => v.as_str().is_some_and(|s| opts.contains(&s)),
@@ -151,7 +155,7 @@ pub fn check(fields: &[Field], settings: &toml::Table) -> Result<(), String> {
                 FieldKind::Select(opts) => one_of(opts),
                 FieldKind::Number => "must be a whole number".into(),
                 FieldKind::Bool => "must be true or false".into(),
-                FieldKind::Text | FieldKind::Secret => "must be text".into(),
+                FieldKind::Text | FieldKind::Lines | FieldKind::Secret => "must be text".into(),
             };
             return Err(format!("invalid setting {} = {v}: {hint}", f.key));
         }
@@ -313,7 +317,8 @@ mod tests {
             vec![
                 (puzzles::oversized, Half, F),
                 (onthisday::oversized, Quarter, F),
-                (markets::oversized, Quarter, F),
+                (markets::oversized, Quarter, H),
+                (prompt::oversized, Quarter, H),
             ],
             vec![
                 (email::oversized, Quarter, F),

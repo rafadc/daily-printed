@@ -288,6 +288,12 @@ fn document(src: String) -> Result<PagedDocument> {
     engine.compile().output.map_err(|e| anyhow!("typst: {e}"))
 }
 
+/// Every text run on the issue's pages, each followed by a space.
+#[cfg(test)]
+pub fn text_of(ed: &Issue) -> Result<String> {
+    Ok(tests::page_text(&document(source(ed))?))
+}
+
 /// Physical pages the issue prints on.
 #[cfg(test)]
 pub fn page_count(ed: &Issue) -> Result<usize> {
@@ -367,7 +373,7 @@ mod tests {
     }
 
     /// Every text run on the pages, each followed by a space.
-    fn page_text(doc: &PagedDocument) -> String {
+    pub(super) fn page_text(doc: &PagedDocument) -> String {
         fn walk(frame: &typst_library::layout::Frame, out: &mut String) {
             for (_, item) in frame.items() {
                 match item {

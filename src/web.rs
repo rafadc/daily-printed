@@ -986,6 +986,11 @@ fn section_fields(
             FieldKind::Text => {
                 write!(h, "<label class=f>{label} <input name={n} value=\"{}\">{error}</label>", esc(&vs))
             }
+            FieldKind::Lines => write!(
+                h,
+                "<label class=f>{label} <textarea name={n} rows=6>{}</textarea>{error}</label>",
+                esc(&vs)
+            ),
             FieldKind::Number => write!(
                 h,
                 "<label class=f>{label} <input type=number name={n} value=\"{}\">{error}</label>",
@@ -1105,7 +1110,7 @@ aside:has(.ed:target) .ed:not(:target),aside:has(.open) .intro{display:none}
 .ed>.err{margin-bottom:14px}
 .close{position:absolute;right:0;top:-6px;font-size:24px;text-decoration:none;display:none}
 .f{display:block;margin-bottom:16px}
-.f input,.f select{display:block;width:100%;margin-top:5px;font:inherit;font-size:16px;padding:8px 10px;border:1px solid var(--ink);background:#fff;border-radius:0}
+.f input,.f select,.f textarea{display:block;width:100%;margin-top:5px;font:inherit;font-size:16px;padding:8px 10px;border:1px solid var(--ink);background:#fff;border-radius:0}
 .f.inline{display:flex;gap:10px;align-items:center}
 .f.inline input{width:auto;margin:0}
 .f input[type=checkbox]{width:18px;height:18px;accent-color:var(--ink)}
