@@ -248,7 +248,7 @@ mod tests {
     async fn run(s: &toml::Table, llm: Option<&dyn crate::llm::Llm>) -> Output {
         let http = reqwest::Client::new();
         let room = Room::new(Slot::new(Size::Third, Width::Half), 1);
-        Prompt.fetch(s, &Ctx { http: &http, llm, lang: "es", room }).await.unwrap()
+        Prompt.fetch(s, &Ctx { http: &http, llm, lang: "es", room, dir: None }).await.unwrap()
     }
 
     #[tokio::test]

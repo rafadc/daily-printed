@@ -86,6 +86,12 @@ newspaper-style PDF and sends it to your CUPS printer.
     lines when they don't fit). Your own prompts, one per line (`Write 5 ideas` or
     `5 | Write ideas`), or a built-in list in the publication language; rotated daily, random
     or always the first. With an agent it can invent a fresh prompt in the spirit of the list.
+  - *Trivia*: one quiz question per issue about your topics (rotating through them), easy,
+    medium or hard, multiple choice or open, with the answer and a short explanation
+    printed upside down at the bottom or revealed in the next issue. The LLM writes it in
+    the issue's language; without one (or if it fails) it comes from the free
+    [Open Trivia DB](https://opentdb.com) (no API key, English only, no explanation). The
+    last 60 questions are kept in the publication's `trivia.json` to avoid repeats.
 - **One language per publication** (English or Spanish, set under *Newspaper*):
   dates, headings and labels, the text the agent writes, Wikipedia, place and stop
   names, and the word search words. The settings page itself stays in English. See

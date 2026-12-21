@@ -97,7 +97,8 @@ async fn main() -> Result<()> {
                 Some(s) => s,
                 None => only_one(&data_dir)?,
             };
-            let pdf = issue::build(&Publication::load(&config::dir(&data_dir, &slug)?)?).await?;
+            let dir = config::dir(&data_dir, &slug)?;
+            let pdf = issue::build(&Publication::load(&dir)?, Some(&dir)).await?;
             std::fs::write(&out, pdf).with_context(|| format!("writing {}", out.display()))?;
             println!("wrote {}", out.display());
             Ok(())
@@ -135,7 +136,7 @@ fn default_targets(data_dir: &Path) -> Result<Vec<String>> {
 async fn print_issue(data_dir: &Path, slug: &str, dry_run: bool) -> Result<String> {
     let dir = config::dir(data_dir, slug)?;
     let p = Publication::load(&dir)?;
-    let pdf = issue::build(&p).await?;
+    let pdf = issue::build(&p, Some(&dir)).await?;
     issue::print(&p.printer, &pdf, &dir, dry_run).await
 }
 

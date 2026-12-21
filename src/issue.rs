@@ -13,7 +13,8 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub async fn build(cfg: &Publication) -> Result<Vec<u8>> {
+/// `dir` is the publication's directory, where widgets may keep state (`None` = keep nothing).
+pub async fn build(cfg: &Publication, dir: Option<&Path>) -> Result<Vec<u8>> {
     let http = reqwest::Client::builder()
         .user_agent(concat!("daily-printed/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))
@@ -22,7 +23,8 @@ pub async fn build(cfg: &Publication) -> Result<Vec<u8>> {
         eprintln!("LLM disabled: {e:#}");
         None
     });
-    let ctx = Ctx { http: &http, llm: llm.as_deref(), lang: &cfg.language, room: Room::new(Slot::PAGE, 1) };
+    let ctx =
+        Ctx { http: &http, llm: llm.as_deref(), lang: &cfg.language, room: Room::new(Slot::PAGE, 1), dir };
     if let Some(over) = cfg.overfull() {
         eprintln!("{}: {over}; sections past the bottom of a page are left out", cfg.title);
     }
@@ -161,7 +163,7 @@ mod tests {
     #[tokio::test]
     async fn failing_widget_yields_issue_with_error_note() {
         let http = reqwest::Client::new();
-        let ctx = Ctx { http: &http, llm: None, lang: "en", room: Room::new(Slot::PAGE, 1) };
+        let ctx = Ctx { http: &http, llm: None, lang: "en", room: Room::new(Slot::PAGE, 1), dir: None };
         let mut s = Section::new("weather", 1);
         s.settings.insert("units".into(), "kelvin".into());
         let (bad_settings, digest) = section(&s, &ctx, 1, &[]).await; // fails before any network call

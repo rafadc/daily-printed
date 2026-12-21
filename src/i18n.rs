@@ -210,6 +210,14 @@ const ES: &[(&str, &str)] = &[
     // Transport
     ("No departures in this window.", "No hay salidas en esta franja."),
     (" cancelled", " cancelado"),
+    // Trivia
+    ("Trivia", "Pregunta del día"),
+    ("Your answer:", "Tu respuesta:"),
+    ("Answer", "Respuesta"),
+    ("Yesterday's answer", "Respuesta de ayer"),
+    ("Answer from {}", "Respuesta del {}"),
+    ("Previous answer", "Respuesta anterior"),
+    ("%-d %B", "%-d de %B"),
     // Weather
     ("Clear", "Despejado"),
     ("Mostly clear", "Mayormente despejado"),
